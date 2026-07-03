@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = ["crates/engine", "crates/bridge", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0"
+authors = ["XDM Next"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
+thiserror = "1"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+futures-util = "0.3"
+# No http2 (we want N separate TCP connections, not one multiplexed h2 conn)
+# and no gzip/brotli (transfer compression breaks byte-range math).
+reqwest = { version = "0.12", default-features = false, features = [
+    "stream",
+    "rustls-tls",
+] }
+axum = "0.7"
+tower-http = { version = "0.5", features = ["cors"] }
+dirs = "5"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

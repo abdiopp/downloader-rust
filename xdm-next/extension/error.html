@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>XDM — Not running</title>
+    <link rel="stylesheet" href="popup.css" />
+    <style>
+      body {
+        width: 320px;
+      }
+      .state {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: 12px;
+        padding: 26px 20px 22px;
+      }
+      .badge {
+        width: 46px;
+        height: 46px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        background: var(--err-soft);
+      }
+      .badge svg {
+        width: 24px;
+        height: 24px;
+      }
+      .state h1 {
+        font-size: 15px;
+        margin: 0;
+        font-weight: 600;
+      }
+      .state p {
+        margin: 0;
+        color: var(--text-dim);
+        font-size: 12.5px;
+        line-height: 1.55;
+      }
+      .hint {
+        margin-top: 4px;
+        font-size: 11px;
+        color: var(--text-faint);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="state">
+      <div class="badge">
+        <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path
+            d="M12 8v5"
+            stroke="#ef4444"
+            stroke-width="2"
+            stroke-linecap="round"
+          />
+          <circle cx="12" cy="16.5" r="1.1" fill="#ef4444" />
+          <circle cx="12" cy="12" r="9" stroke="#ef4444" stroke-width="1.6" />
+        </svg>
+      </div>
+      <h1>XDM is not connected</h1>
+      <p>
+        XDM desktop app is not running — start it to enable browser downloads.
+      </p>
+      <span class="hint">This popup will reconnect automatically.</span>
+    </div>
+  </body>
+</html>

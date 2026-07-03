@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>XDM — Paused</title>
+    <link rel="stylesheet" href="popup.css" />
+    <style>
+      body {
+        width: 320px;
+      }
+      .state {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: 12px;
+        padding: 26px 20px 22px;
+      }
+      .badge {
+        width: 46px;
+        height: 46px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        background: var(--accent-soft);
+      }
+      .badge svg {
+        width: 22px;
+        height: 22px;
+      }
+      .state h1 {
+        font-size: 15px;
+        margin: 0;
+        font-weight: 600;
+      }
+      .state p {
+        margin: 0;
+        color: var(--text-dim);
+        font-size: 12.5px;
+        line-height: 1.55;
+      }
+      .hint {
+        margin-top: 4px;
+        font-size: 11px;
+        color: var(--text-faint);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="state">
+      <div class="badge">
+        <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <rect x="8" y="7" width="3" height="10" rx="1" fill="#f97316" />
+          <rect x="13" y="7" width="3" height="10" rx="1" fill="#f97316" />
+        </svg>
+      </div>
+      <h1>Monitoring is paused</h1>
+      <p>
+        XDM is not capturing downloads right now. Re-enable it from the main
+        popup toggle to resume.
+      </p>
+      <span class="hint">Your XDM desktop app stays connected.</span>
+    </div>
+  </body>
+</html>

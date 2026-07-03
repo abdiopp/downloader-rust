@@ -1,0 +1,16 @@
+# Rust
+desktop/target/
+**/*.rs.bk
+
+# Node / Vite
+desktop/node_modules/
+desktop/dist/
+
+# Bundled external binaries (fetch with scripts/fetch-ytdlp.sh)
+desktop/src-tauri/binaries/
+
+# Tauri generated
+desktop/src-tauri/gen/
+
+# OS
+.DS_Store

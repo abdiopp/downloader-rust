@@ -1,0 +1,65 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  @apply bg-ink-950 text-ink-100 font-sans antialiased;
+  overflow: hidden;
+  user-select: none;
+}
+
+/* Draggable window regions (custom title bar). */
+.drag {
+  -webkit-app-region: drag;
+}
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Thin, unobtrusive scrollbars. */
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-thumb {
+  @apply bg-ink-700 rounded-full border-2 border-solid;
+  border-color: transparent;
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  @apply bg-ink-600;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Indeterminate progress shimmer. */
+.shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(249, 115, 22, 0.35),
+    transparent
+  );
+  @apply animate-shimmer;
+}
+
+input,
+textarea {
+  user-select: text;
+}

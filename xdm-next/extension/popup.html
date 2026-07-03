@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>XDM</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <!-- Header -->
+      <div class="header">
+        <div class="logo">
+          <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path
+              d="M12 3v10m0 0l-4-4m4 4l4-4"
+              stroke="#f97316"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <path
+              d="M4 17v2a1 1 0 001 1h14a1 1 0 001-1v-2"
+              stroke="#f97316"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+          </svg>
+        </div>
+        <div class="title">
+          <span class="name">XDM</span>
+          <span class="sub">Xtreme Download Manager</span>
+        </div>
+        <div class="spacer"></div>
+        <span id="statusPill" class="pill">
+          <span class="dot"></span><span id="statusText">Checking…</span>
+        </span>
+      </div>
+
+      <!-- Master toggle -->
+      <div class="card">
+        <div class="toggle-row">
+          <div class="label">
+            <span class="t">Monitor downloads</span>
+            <span class="d">Capture files &amp; media for XDM</span>
+          </div>
+          <div class="spacer"></div>
+          <label class="switch">
+            <input type="checkbox" id="toggle" />
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Detected videos -->
+      <div class="section-head">
+        <span class="h">Detected media</span>
+        <span id="countChip" class="count-chip hidden">0</span>
+        <div class="spacer"></div>
+        <button id="clearBtn" class="link-btn hidden">Clear list</button>
+      </div>
+
+      <div id="list" class="list"></div>
+
+      <div id="empty" class="empty">
+        <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <rect
+            x="3"
+            y="5"
+            width="18"
+            height="14"
+            rx="2"
+            stroke="#6b7280"
+            stroke-width="1.6"
+          />
+          <path
+            d="M10 9l5 3-5 3V9z"
+            stroke="#6b7280"
+            stroke-width="1.6"
+            stroke-linejoin="round"
+          />
+        </svg>
+        No media detected on this page yet
+      </div>
+
+      <!-- Footer -->
+      <div class="footer">
+        <span>Open XDM desktop to manage downloads</span>
+        <div class="spacer"></div>
+        <span>v1.0</span>
+      </div>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

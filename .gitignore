@@ -1,0 +1,7 @@
+# macOS
+.DS_Store
+
+# Node / Rust build artifacts (also covered by xdm-next/.gitignore)
+node_modules/
+target/
+dist/
