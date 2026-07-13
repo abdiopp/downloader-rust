@@ -1,0 +1,79 @@
+name: Build desktop installers
+
+# Windows installers can't be cross-compiled from macOS/Linux (they need the
+# MSVC toolchain + WiX/NSIS), so we build each OS on its own runner here.
+# Run manually from the Actions tab, or push a tag like `v0.1.0` to also
+# attach the installers to a GitHub Release.
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: "--target universal-apple-darwin"
+            rust-targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+          - platform: windows-latest
+            args: ""
+            rust-targets: ""
+
+    runs-on: ${{ matrix.platform }}
+    defaults:
+      run:
+        working-directory: xdm-next/desktop
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: xdm-next/desktop -> target
+
+      - name: Fetch yt-dlp for this platform
+        shell: bash
+        run: bash ../scripts/fetch-ytdlp.sh
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build the app (Tauri bundle)
+        run: npm run tauri build -- ${{ matrix.args }}
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: xdm-next-${{ matrix.platform }}
+          if-no-files-found: warn
+          path: |
+            xdm-next/desktop/target/**/release/bundle/**/*.dmg
+            xdm-next/desktop/target/**/release/bundle/**/*.exe
+            xdm-next/desktop/target/**/release/bundle/**/*.msi
+
+      - name: Attach to release (tag pushes only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            xdm-next/desktop/target/**/release/bundle/**/*.dmg
+            xdm-next/desktop/target/**/release/bundle/**/*.exe
+            xdm-next/desktop/target/**/release/bundle/**/*.msi
