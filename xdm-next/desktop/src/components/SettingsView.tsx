@@ -8,6 +8,9 @@ import {
   Info,
   Magnet,
   ArrowUp,
+  HardDrive,
+  MonitorDown,
+  Bell,
 } from "lucide-react";
 import { useStore } from "../store";
 import { api } from "../lib/api";
@@ -109,6 +112,7 @@ function Stepper({
 }
 
 const SPEED_PRESETS = [0, 1_000_000, 5_000_000, 20_000_000];
+const CACHE_PRESETS = [0, 32, 64, 128, 256];
 
 export function SettingsView() {
   const settings = useStore((s) => s.settings);
@@ -253,6 +257,15 @@ export function SettingsView() {
               onChange={(v) => update({ torrent_enable_upnp: v })}
             />
           </Row>
+          <Row
+            label="Add default trackers"
+            hint="Announce to well-known public trackers — finds peers faster and speeds up magnet links."
+          >
+            <Toggle
+              on={local.torrent_add_default_trackers}
+              onChange={(v) => update({ torrent_add_default_trackers: v })}
+            />
+          </Row>
           <Row label="Download limit" hint="Cap total torrent download speed.">
             <div className="flex items-center gap-1 rounded-lg border border-ink-700 bg-ink-900 p-0.5">
               <Gauge size={14} className="ml-1.5 text-ink-500" />
@@ -298,12 +311,62 @@ export function SettingsView() {
               onChange={(v) => update({ torrent_seeding: v })}
             />
           </Row>
+          <Row
+            label="Disk cache"
+            hint="In-memory write buffer so a slow disk doesn't cap peer throughput."
+          >
+            <div className="flex items-center gap-1 rounded-lg border border-ink-700 bg-ink-900 p-0.5">
+              <HardDrive size={14} className="ml-1.5 text-ink-500" />
+              {CACHE_PRESETS.map((mb) => (
+                <button
+                  key={mb}
+                  onClick={() => update({ torrent_cache_mb: mb })}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                    local.torrent_cache_mb === mb
+                      ? "bg-brand-500 text-white"
+                      : "text-ink-300 hover:bg-ink-750"
+                  }`}
+                >
+                  {mb === 0 ? "Off" : `${mb} MB`}
+                </button>
+              ))}
+            </div>
+          </Row>
           <div className="flex items-start gap-2.5 px-4 py-3 text-xs text-ink-400">
             <Magnet size={15} className="mt-0.5 shrink-0 text-brand-400" />
             <span>
               Paste a <code className="text-ink-200">magnet:</code> link or a{" "}
               <code className="text-ink-200">.torrent</code> file into “New Download”.
               Port &amp; DHT changes take effect on next launch.
+            </span>
+          </div>
+        </Section>
+
+        <Section title="Application">
+          <Row
+            label="Run in background"
+            hint="Keep downloading from the menu bar / tray when the window is closed — no dock or taskbar icon."
+          >
+            <Toggle
+              on={local.run_in_background}
+              onChange={(v) => update({ run_in_background: v })}
+            />
+          </Row>
+          <Row
+            label="Notify when downloads start"
+            hint="Show a system notification each time a download begins."
+          >
+            <Toggle
+              on={local.notify_on_download_start}
+              onChange={(v) => update({ notify_on_download_start: v })}
+            />
+          </Row>
+          <div className="flex items-start gap-2.5 px-4 py-3 text-xs text-ink-400">
+            <MonitorDown size={15} className="mt-0.5 shrink-0 text-brand-400" />
+            <span className="inline-flex flex-wrap items-center gap-1">
+              With background mode on, closing the window keeps XDM Next running.
+              Reopen it from the tray icon, and quit from its menu.
+              <Bell size={12} className="text-ink-500" />
             </span>
           </div>
         </Section>

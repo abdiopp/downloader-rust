@@ -260,6 +260,10 @@ function createMockBackend(): Backend {
     torrent_download_limit: 0,
     torrent_upload_limit: 0,
     torrent_seeding: true,
+    torrent_add_default_trackers: true,
+    torrent_cache_mb: 64,
+    run_in_background: true,
+    notify_on_download_start: true,
   };
 
   const emit = (d: DownloadItem) => updatedCbs.forEach((cb) => cb({ ...d }));

@@ -267,6 +267,24 @@ pub struct Settings {
     /// Keep seeding after a torrent finishes downloading.
     #[serde(default = "default_true")]
     pub torrent_seeding: bool,
+    /// Inject a curated list of public trackers into every (non-private)
+    /// torrent. Magnet links often ship with few or no trackers and rely on
+    /// DHT alone, which is slow to bootstrap — extra trackers find peers far
+    /// faster and dramatically improve download speed.
+    #[serde(default = "default_true")]
+    pub torrent_add_default_trackers: bool,
+    /// In-memory write-back cache for torrent data, in mebibytes (0 = off).
+    /// Buffers piece writes so a slow disk doesn't throttle peer throughput.
+    #[serde(default = "default_torrent_cache_mb")]
+    pub torrent_cache_mb: usize,
+    // ---- application behaviour ----
+    /// Keep running in the background with a menu-bar/tray icon (and no dock or
+    /// taskbar entry) instead of quitting when the main window is closed.
+    #[serde(default = "default_true")]
+    pub run_in_background: bool,
+    /// Show a system notification when a download starts.
+    #[serde(default = "default_true")]
+    pub notify_on_download_start: bool,
 }
 
 fn default_torrent_port() -> u16 {
@@ -274,6 +292,9 @@ fn default_torrent_port() -> u16 {
 }
 fn default_true() -> bool {
     true
+}
+fn default_torrent_cache_mb() -> usize {
+    64
 }
 
 impl Default for Settings {
@@ -296,6 +317,10 @@ impl Default for Settings {
             torrent_download_limit: 0,
             torrent_upload_limit: 0,
             torrent_seeding: true,
+            torrent_add_default_trackers: true,
+            torrent_cache_mb: default_torrent_cache_mb(),
+            run_in_background: true,
+            notify_on_download_start: true,
         }
     }
 }

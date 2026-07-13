@@ -4,9 +4,13 @@
 //! browser bridge, forwards engine events into the WebView, and exposes a set
 //! of `#[tauri::command]`s the React UI calls through `invoke`.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, OnceLock};
 
-use tauri::{AppHandle, Emitter, Manager as _, State};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager as _, State, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use xdm_engine::{DownloadItem, EngineEvent, EventSink, Manager, MediaItem, Settings};
 
@@ -131,6 +135,108 @@ fn reveal_file(app: AppHandle, path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Fire a one-shot "download started" system notification the first time a
+/// download becomes active. De-duplicated by id and gated by the user setting,
+/// so it works even while the app runs hidden in the background.
+fn maybe_notify_started(
+    app: &AppHandle,
+    notified: &Arc<Mutex<HashSet<String>>>,
+    item: &DownloadItem,
+) {
+    if !item.state.is_active() {
+        return;
+    }
+    let enabled = app
+        .try_state::<Manager>()
+        .map(|m| m.settings().notify_on_download_start)
+        .unwrap_or(false);
+    if !enabled {
+        return;
+    }
+    // insert() returns false if already present → we've already notified.
+    if !notified.lock().unwrap().insert(item.id.clone()) {
+        return;
+    }
+    let _ = app
+        .notification()
+        .builder()
+        .title("Download started")
+        .body(&item.filename)
+        .show();
+}
+
+/// Bring the main window back to the foreground (from the tray).
+fn show_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        // Re-assert a normal dock presence while the window is visible (macOS).
+        #[cfg(target_os = "macos")]
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    }
+}
+
+/// Whether the app should keep running in the background (tray) when the main
+/// window is closed. Falls back to `true` if settings aren't ready yet.
+fn run_in_background(app: &AppHandle) -> bool {
+    app.try_state::<Manager>()
+        .map(|m| m.settings().run_in_background)
+        .unwrap_or(true)
+}
+
+/// Apply the dock/taskbar visibility that matches the background setting. On
+/// macOS a background app uses the "Accessory" policy so it has no dock icon.
+fn apply_activation_policy(app: &AppHandle, background: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let policy = if background {
+            tauri::ActivationPolicy::Accessory
+        } else {
+            tauri::ActivationPolicy::Regular
+        };
+        let _ = app.set_activation_policy(policy);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, background);
+    }
+}
+
+/// Build the system-tray (menu-bar) icon so the app stays reachable while
+/// running in the background with its window hidden.
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Open XDM Next", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit XDM Next", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+
+    let mut builder = TrayIconBuilder::with_id("xdm-tray")
+        .tooltip("XDM Next")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => show_main_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            // A left click on the tray icon reopens the window.
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
 /// Application entry point invoked from `main`.
 pub fn run() {
     // Surface engine/bridge logs (yt-dlp command, output paths, errors) in the
@@ -149,16 +255,23 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(move |app| {
             let app_handle = app.handle().clone();
+
+            // Download IDs we've already announced, so each download triggers at
+            // most one "started" notification (state ticks over many times).
+            let notified: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
 
             // Bridge engine events → WebView events. `MediaChanged` carries no
             // payload; the UI re-fetches the media list on receipt.
             let sink: EventSink = Arc::new(move |ev: EngineEvent| match ev {
                 EngineEvent::DownloadUpdated(item) => {
+                    maybe_notify_started(&app_handle, &notified, &item);
                     let _ = app_handle.emit("download-updated", item);
                 }
                 EngineEvent::DownloadRemoved(id) => {
+                    notified.lock().unwrap().remove(&id);
                     let _ = app_handle.emit("download-removed", id);
                 }
                 EngineEvent::MediaChanged => {
@@ -193,7 +306,26 @@ pub fn run() {
                 });
             }
 
+            // A tray icon keeps the app reachable while it runs in the
+            // background, and lets the window be closed without quitting. The
+            // dock/taskbar icon stays visible while a window is open and is
+            // dropped only once the app is hidden to the tray (see below).
+            build_tray(app.handle())?;
+
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing the main window drops it to the tray instead of quitting,
+            // so downloads keep running in the background. A real quit goes
+            // through the tray menu (which calls `app.exit`).
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                if window.label() == "main" && run_in_background(app) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    apply_activation_policy(app, true);
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_downloads,

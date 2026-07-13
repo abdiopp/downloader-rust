@@ -20,3 +20,4 @@ futures-util.workspace = true
 reqwest.workspace = true
 dirs.workspace = true
 librqbit = "8.1.1"
+url = "2"

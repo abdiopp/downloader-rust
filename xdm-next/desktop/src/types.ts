@@ -89,6 +89,10 @@ export interface Settings {
   torrent_download_limit: number;
   torrent_upload_limit: number;
   torrent_seeding: boolean;
+  torrent_add_default_trackers: boolean;
+  torrent_cache_mb: number;
+  run_in_background: boolean;
+  notify_on_download_start: boolean;
 }
 
 export type FilterKey =

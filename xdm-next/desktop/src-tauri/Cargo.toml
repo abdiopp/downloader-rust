@@ -16,9 +16,10 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 xdm-engine = { path = "../crates/engine" }
 xdm-bridge = { path = "../crates/bridge" }
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-notification = "2"
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
