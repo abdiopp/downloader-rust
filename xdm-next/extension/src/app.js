@@ -292,7 +292,7 @@ export class App {
   // ---- tabs.onUpdated ----------------------------------------------------
 
   registerTabListener() {
-    chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
       if (!this.monitoring) return;
       if (!tab || !tab.url) return;
 
@@ -310,6 +310,7 @@ export class App {
       this.connector.postMessage(ENDPOINTS.tabUpdate, {
         tabUrl: tab.url,
         tabTitle: title,
+        cookie: await this.getCookieString(tab.url),
       });
     });
 

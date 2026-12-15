@@ -272,7 +272,7 @@ async fn tab_update(State(mgr): State<Manager>, Json(body): Json<Value>) -> Json
                 source: DownloadSource::Ytdlp,
                 content_type: Some("video/mp4".into()),
                 page_url: Some(url),
-                cookie: None,
+                cookie: str_field(&body, "cookie"),
                 headers: std::collections::HashMap::new(),
             };
             mgr.add_detected_media(media);

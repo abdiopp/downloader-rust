@@ -223,6 +223,27 @@ mod tests {
         assert_eq!(reset, "[x] Connection reset by peer");
         assert!(is_transient(&reset) && !is_transient("This video is private"));
     }
+
+    #[test]
+    fn unreadable_browser_cookies_lead_to_a_try_without_them() {
+        let opts = Options { cookies_browser: "chrome".into(), retries: 3, ..Default::default() };
+        for e in [
+            "could not find chrome cookies database in \"/Users/a/Library/Application Support/Google/Chrome\"",
+            "could not find safari cookies database",
+            "[Errno 1] Operation not permitted: '/Users/a/Library/Cookies/Cookies.binarycookies'",
+            "Could not copy Chrome cookie database. See https://github.com/yt-dlp/yt-dlp/issues/7271 for more info",
+            "file is not a database",
+        ] {
+            let retry = without_browser(&opts, &explain(&format!("ERROR: {e}"))).expect(e);
+            assert!(retry.cookies_browser.is_empty() && retry.retries == 3);
+            assert!(without_browser(&retry, BROWSER_UNREADABLE).is_none());
+        }
+        let sign_in = explain("ERROR: [youtube] x: Sign in to confirm your age. Use --cookies-from-browser or --cookies");
+        assert!(without_browser(&opts, &sign_in).is_none());
+        // Told to pick a browser when one is picked already would be no help.
+        assert_eq!(after_retry(sign_in), BROWSER_UNREADABLE);
+        assert_eq!(after_retry("This video is private".into()), "This video is private");
+    }
 }
 
 const MISSING: &str = "The video helper (yt-dlp) is missing. Open Settings → Videos and click Update";
@@ -338,6 +359,42 @@ fn base_command(program: &Path, url: &str, opts: &Options) -> (tokio::process::C
     (cmd, cookies)
 }
 
+const NEEDS_SIGN_IN: &str = "The site only shows this video to signed-in visitors. Choose the browser you're signed in \
+     with under Settings → Videos, or start the download from the browser extension";
+
+/// The chosen browser's cookies are out of reach: not installed, never used,
+/// locked, or (on a Mac) kept from other apps by the system.
+const BROWSER_UNREADABLE: &str = if cfg!(target_os = "macos") {
+    "The site asked for a sign-in, but the cookies of the browser chosen under Settings → Videos \
+     couldn't be read. Start the download from the browser extension, or allow XDM Next under System \
+     Settings → Privacy & Security → Full Disk Access. If it's only a \"not a bot\" check, trying \
+     again later may be enough"
+} else {
+    "The site asked for a sign-in, but the cookies of the browser chosen under Settings → Videos \
+     couldn't be read. Start the download from the browser extension, or choose another browser. If \
+     it's only a \"not a bot\" check, trying again later may be enough"
+};
+
+/// Did yt-dlp give up on the browser's cookies, before even opening the page?
+fn is_cookie_failure(msg: &str) -> bool {
+    let msg = msg.to_lowercase();
+    // Sites' own errors suggest `--cookies`; those are about signing in.
+    !msg.contains("--cookies")
+        && ["cookie", "not a database", "dpapi"].iter().any(|s| msg.contains(s))
+}
+
+/// Most videos need no sign-in, so unreadable browser cookies shouldn't stop
+/// them. Returns the options to try again with.
+fn without_browser(opts: &Options, error: &str) -> Option<Options> {
+    (error == BROWSER_UNREADABLE && !opts.cookies_browser.is_empty())
+        .then(|| Options { cookies_browser: String::new(), ..opts.clone() })
+}
+
+/// The error to show when the try without browser cookies failed too.
+fn after_retry(error: String) -> String {
+    if error == NEEDS_SIGN_IN { BROWSER_UNREADABLE.into() } else { error }
+}
+
 /// Turn yt-dlp's last error into something a person can act on.
 fn explain(stderr: &str) -> String {
     let line = stderr
@@ -351,9 +408,9 @@ fn explain(stderr: &str) -> String {
     let msg = msg.split(" (caused by").next().unwrap_or(msg).trim();
     let has = |s: &str| msg.contains(s);
     if has("Sign in to confirm") || has("cookies-from-browser") || has("login required") {
-        "The site only shows this video to signed-in visitors. Choose the browser you're signed in \
-         with under Settings → Videos, or start the download from the browser extension"
-            .into()
+        NEEDS_SIGN_IN.into()
+    } else if is_cookie_failure(msg) {
+        BROWSER_UNREADABLE.into()
     } else if has("Unsupported URL") || has("no video") || has("No video") {
         "There's no video this app can find on that page".into()
     } else if has("Private video") {
@@ -520,6 +577,13 @@ fn parse_info(j: &Value, url: &str) -> VideoInfo {
 
 /// Ask what a page offers, without downloading it.
 pub async fn lookup(url: &str, opts: &Options) -> Result<VideoInfo, String> {
+    let first = lookup_once(url, opts).await;
+    let Some(opts) = first.as_ref().err().and_then(|e| without_browser(opts, e)) else { return first };
+    tracing::warn!("browser cookies unreadable; looking up without them");
+    lookup_once(url, &opts).await.map_err(after_retry)
+}
+
+async fn lookup_once(url: &str, opts: &Options) -> Result<VideoInfo, String> {
     helpers::ready().await;
     let program = locate().ok_or(MISSING)?;
     let (mut cmd, _cookies) = base_command(&program, url, opts);
@@ -579,6 +643,30 @@ pub async fn run<F>(
     opts: &Options,
     control: Arc<Control>,
     mut on_progress: F,
+) -> (RunOutcome, Option<PathBuf>)
+where
+    F: FnMut(YtProgress) + Send,
+{
+    let first = run_once(url, out_path, quality, opts, control.clone(), &mut on_progress).await;
+    let retry = match &first.0 {
+        RunOutcome::Failed(e) => without_browser(opts, e),
+        _ => None,
+    };
+    let Some(opts) = retry else { return first };
+    tracing::warn!("browser cookies unreadable; downloading without them");
+    match run_once(url, out_path, quality, &opts, control, &mut on_progress).await {
+        (RunOutcome::Failed(e), p) => (RunOutcome::Failed(after_retry(e)), p),
+        done => done,
+    }
+}
+
+async fn run_once<F>(
+    url: &str,
+    out_path: &Path,
+    quality: &str,
+    opts: &Options,
+    control: Arc<Control>,
+    on_progress: &mut F,
 ) -> (RunOutcome, Option<PathBuf>)
 where
     F: FnMut(YtProgress) + Send,

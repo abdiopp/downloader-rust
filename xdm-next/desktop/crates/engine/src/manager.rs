@@ -725,6 +725,10 @@ impl Manager {
         {
             let mut inner = self.inner.lock().unwrap();
             if let Some(existing) = inner.media.iter_mut().find(|m| m.url == media.url) {
+                // Sign-ins change; the newest cookies are the ones that work.
+                if media.cookie.as_deref().is_some_and(|c| !c.is_empty()) {
+                    existing.cookie = media.cookie.clone();
+                }
                 // The first detection often carries a placeholder title (the
                 // real page title loads a moment later). Update to the better
                 // one instead of ignoring the repeat, so the name shows.
