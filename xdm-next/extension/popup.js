@@ -14,6 +14,13 @@
     clearBtn: document.getElementById('clearBtn'),
   };
 
+  // The content scripts watch this key.
+  const videoButton = document.getElementById('videoButton');
+  chrome.storage.local.get('videoButtonOff').then((s) => (videoButton.checked = !s.videoButtonOff));
+  videoButton.addEventListener('change', () =>
+    chrome.storage.local.set({ videoButtonOff: !videoButton.checked }),
+  );
+
   let pollTimer = null;
 
   function send(msg) {

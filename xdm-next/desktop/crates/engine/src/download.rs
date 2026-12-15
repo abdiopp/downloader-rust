@@ -441,7 +441,10 @@ pub struct Job {
     pub stall: Duration,
     pub progress: Arc<Progress>,
     pub control: Arc<Control>,
+    /// Shared by all downloads.
     pub limiter: Arc<Limiter>,
+    /// This download's own limit.
+    pub own_limiter: Arc<Limiter>,
 }
 
 enum Stop {
@@ -567,7 +570,7 @@ async fn pump(job: &Job, resp: &mut Response, sink: &mut Sink<'_>) -> Result<(),
         if sink.push(&chunk).await.map_err(Stop::Disk)? {
             break Ok(());
         }
-        let wait = job.limiter.take(chunk.len());
+        let wait = job.limiter.take(chunk.len()).max(job.own_limiter.take(chunk.len()));
         if !wait.is_zero() {
             if let Some(s) = job.control.sleep(wait).await {
                 break Err(Stop::Signal(s));

@@ -1,14 +1,13 @@
 import { useState } from "react";
 import {
   Link2,
+  Film,
   FolderOpen,
-  X,
   Download,
   Magnet,
   Loader2,
   CheckSquare,
   Square,
-  ArrowLeft,
   TriangleAlert,
   ListChecks,
 } from "lucide-react";
@@ -16,69 +15,16 @@ import { useStore } from "../store";
 import { api } from "../lib/api";
 import type { GrabbedLink, TorrentInfo } from "../types";
 import { formatBytes } from "../lib/format";
+import { Header, Shell } from "./Modal";
+
+/** Sites whose pages are worth a look-up rather than a plain download. */
+const VIDEO_PAGE =
+  /^https?:\/\/([\w-]+\.)*(youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|twitch\.tv|tiktok\.com|instagram\.com|facebook\.com|x\.com|twitter\.com|soundcloud\.com|bilibili\.com|reddit\.com)\//i;
 
 type Stage = "input" | "loading" | "files" | "checking" | "links";
 
 /** Matches the engine's idea of a link well enough to count them. */
 const LINKS = /(?:https?:\/\/|ftp:\/\/|magnet:\?)[^\s"'<>`]+/gi;
-
-function Shell({
-  onClose,
-  children,
-}: {
-  onClose: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
-      onClick={onClose}
-    >
-      <div
-        className="flex max-h-[88vh] w-[min(600px,92vw)] animate-fade-in flex-col overflow-hidden rounded-2xl border border-ink-700 bg-ink-850 shadow-panel"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function Header({
-  title,
-  icon,
-  onBack,
-  onClose,
-}: {
-  title: string;
-  icon: React.ReactNode;
-  onBack?: () => void;
-  onClose: () => void;
-}) {
-  return (
-    <div className="flex items-center justify-between border-b border-ink-800 px-5 py-4">
-      <h2 className="flex items-center gap-2 text-sm font-semibold text-ink-100">
-        {onBack ? (
-          <button
-            onClick={onBack}
-            className="grid h-6 w-6 place-items-center rounded-md text-ink-400 hover:bg-ink-800 hover:text-ink-100"
-          >
-            <ArrowLeft size={15} />
-          </button>
-        ) : (
-          icon
-        )}
-        {title}
-      </h2>
-      <button
-        onClick={onClose}
-        className="grid h-7 w-7 place-items-center rounded-lg text-ink-400 hover:bg-ink-800 hover:text-ink-100"
-      >
-        <X size={16} />
-      </button>
-    </div>
-  );
-}
 
 export function AddDownloadModal({
   initial,
@@ -87,8 +33,8 @@ export function AddDownloadModal({
   initial: string;
   onClose: () => void;
 }) {
-  const addUrl = useStore((s) => s.addUrl);
-  const addTorrent = useStore((s) => s.addTorrent);
+  const openVideo = useStore((s) => s.openVideo);
+  const { addTorrent } = api;
   const settings = useStore((s) => s.settings);
   const saveSettings = useStore((s) => s.saveSettings);
 
@@ -116,6 +62,13 @@ export function AddDownloadModal({
     (found.length > 1 ||
       /\[\d+-\d+\]/.test(trimmed) ||
       /\.(metalink|meta4)(\?|$)/i.test(trimmed));
+
+  const isVideo = !isTorrent && !isList && VIDEO_PAGE.test(found[0] ?? "");
+
+  const findVideo = () => {
+    onClose();
+    openVideo({ url: found[0]! });
+  };
 
   const changeFolder = async () => {
     const dir = await api.pickFolder(settings?.download_dir);
@@ -173,9 +126,10 @@ export function AddDownloadModal({
     if (!looksValid) return;
     if (isTorrent) beginTorrent();
     else if (isList) checkLinks();
+    else if (isVideo) findVideo();
     else {
       try {
-        await addUrl(found[0]!, filename.trim() || undefined, hash.trim() || undefined);
+        await api.addUrl(found[0]!, filename.trim() || undefined, hash.trim() || undefined);
         onClose();
       } catch (e: any) {
         setError(String(e?.message || e));
@@ -224,7 +178,7 @@ export function AddDownloadModal({
   if (stage === "loading") {
     return (
       <Shell onClose={onClose}>
-        <Header title="New Download" icon={<Magnet size={16} className="text-brand-400" />} onClose={onClose} />
+        <Header title="New download" icon={<Magnet size={16} className="text-brand-400" />} onClose={onClose} />
         <div className="flex flex-col items-center justify-center gap-3 px-6 py-12 text-center">
           {error ? (
             <>
@@ -244,7 +198,7 @@ export function AddDownloadModal({
                 </button>
                 <button
                   onClick={addAll}
-                  className="rounded-lg bg-gradient-to-b from-brand-500 to-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-glow hover:from-brand-400 hover:to-brand-500"
+                  className="rounded-lg bg-brand-500 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-600"
                 >
                   Download all files
                 </button>
@@ -338,7 +292,7 @@ export function AddDownloadModal({
           <button
             onClick={downloadSelected}
             disabled={selected.size === 0}
-            className="flex items-center gap-2 rounded-lg bg-gradient-to-b from-brand-500 to-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-glow transition hover:from-brand-400 hover:to-brand-500 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
+            className="flex items-center gap-2 rounded-lg bg-brand-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-brand-600 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Download size={15} />
             Download {selected.size} file{selected.size !== 1 ? "s" : ""}
@@ -352,7 +306,7 @@ export function AddDownloadModal({
   if (stage === "checking") {
     return (
       <Shell onClose={onClose}>
-        <Header title="New Download" icon={<ListChecks size={16} className="text-brand-400" />} onClose={onClose} />
+        <Header title="New download" icon={<ListChecks size={16} className="text-brand-400" />} onClose={onClose} />
         <div className="flex flex-col items-center gap-3 px-6 py-12 text-center">
           <Loader2 size={28} className="animate-spin text-brand-400" />
           <p className="text-sm font-medium text-ink-200">Checking links…</p>
@@ -429,7 +383,7 @@ export function AddDownloadModal({
           <button
             onClick={downloadLinks}
             disabled={selected.size === 0}
-            className="flex shrink-0 items-center gap-2 rounded-lg bg-gradient-to-b from-brand-500 to-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-glow transition hover:from-brand-400 hover:to-brand-500 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
+            className="flex shrink-0 items-center gap-2 rounded-lg bg-brand-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-brand-600 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Download size={15} />
             Download {selected.size}
@@ -443,7 +397,7 @@ export function AddDownloadModal({
   // Stage: URL / magnet input.
   return (
     <Shell onClose={onClose}>
-      <Header title="New Download" icon={<Download size={16} className="text-brand-400" />} onClose={onClose} />
+      <Header title="New download" icon={<Download size={16} className="text-brand-400" />} onClose={onClose} />
       <div className="space-y-4 p-5">
         <div>
           <div className="mb-1.5 flex items-center justify-between">
@@ -471,6 +425,7 @@ export function AddDownloadModal({
               onKeyDown={(e) => {
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) start();
               }}
+              aria-label="Links"
               placeholder={"https://example.com/file.zip\nhttps://example.com/part[01-20].rar\nmagnet:?xt=…"}
               rows={4}
               className="w-full resize-none rounded-lg border border-ink-700 bg-ink-900 py-2.5 pl-9 pr-3 text-sm text-ink-100 placeholder:text-ink-500 outline-none transition focus:border-brand-500/60 focus:ring-2 focus:ring-brand-500/20"
@@ -496,7 +451,7 @@ export function AddDownloadModal({
           )}
         </div>
 
-        {!isTorrent && !isList && (
+        {!isTorrent && !isList && !isVideo && (
           <div>
             <label className="mb-1.5 block text-xs font-medium text-ink-300">
               Checksum <span className="text-ink-500">(optional)</span>
@@ -511,7 +466,7 @@ export function AddDownloadModal({
           </div>
         )}
 
-        {!isTorrent && !isList && (
+        {!isTorrent && !isList && !isVideo && (
           <div>
             <label className="mb-1.5 block text-xs font-medium text-ink-300">
               Save as <span className="text-ink-500">(optional)</span>
@@ -559,19 +514,29 @@ export function AddDownloadModal({
             Check link
           </button>
         )}
+        {!isTorrent && !isList && !isVideo && (
+          <button
+            onClick={findVideo}
+            disabled={!/^https?:/i.test(found[0] ?? "")}
+            title="Look for a video on this page"
+            className="rounded-lg px-4 py-2 text-sm font-medium text-ink-300 transition hover:bg-ink-800 hover:text-ink-100 disabled:opacity-40"
+          >
+            Find video
+          </button>
+        )}
         <button
           onClick={start}
           disabled={!looksValid}
-          className="flex items-center gap-2 rounded-lg bg-gradient-to-b from-brand-500 to-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-glow transition hover:from-brand-400 hover:to-brand-500 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
+          className="flex items-center gap-2 rounded-lg bg-brand-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-brand-600 disabled:cursor-not-allowed disabled:opacity-40"
         >
           {isTorrent ? (
             <Magnet size={15} />
           ) : isList ? (
             <ListChecks size={15} />
           ) : (
-            <Download size={15} />
+            isVideo ? <Film size={15} /> : <Download size={15} />
           )}
-          {isTorrent ? "Choose files" : isList ? "Check links" : "Download"}
+          {isTorrent ? "Choose files" : isList ? "Check links" : isVideo ? "Choose quality" : "Download"}
         </button>
       </div>
     </Shell>

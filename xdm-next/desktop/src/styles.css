@@ -3,7 +3,53 @@
 @tailwind utilities;
 
 :root {
+  color-scheme: light;
+  --ink-950: 240 242 245;
+  --ink-900: 255 255 255;
+  --ink-850: 248 249 251;
+  --ink-800: 235 238 242;
+  --ink-750: 226 230 236;
+  --ink-700: 213 218 226;
+  --ink-600: 178 186 198;
+  --ink-500: 99 108 122;
+  --ink-400: 86 95 109;
+  --ink-300: 62 70 83;
+  --ink-200: 42 49 60;
+  --ink-100: 17 21 28;
+  --brand-300: 154 52 18;
+  --brand-400: 194 65 12;
+  --brand-500: 221 90 12;
+  --brand-600: 194 72 12;
+  --rose: 200 30 60;
+  --emerald: 4 120 87;
+  --amber: 161 84 4;
+  --violet: 109 60 210;
+  --sky: 3 105 161;
+}
+
+:root[data-theme="dark"] {
   color-scheme: dark;
+  --ink-950: 20 22 27;
+  --ink-900: 26 28 34;
+  --ink-850: 32 35 42;
+  --ink-800: 40 43 52;
+  --ink-750: 49 53 63;
+  --ink-700: 60 65 77;
+  --ink-600: 84 91 106;
+  --ink-500: 138 147 163;
+  --ink-400: 154 163 178;
+  --ink-300: 181 189 202;
+  --ink-200: 209 215 225;
+  --ink-100: 238 241 246;
+  --brand-300: 253 186 116;
+  --brand-400: 251 146 60;
+  --brand-500: 226 98 20;
+  --brand-600: 201 78 14;
+  --rose: 251 113 133;
+  --emerald: 52 211 153;
+  --amber: 251 191 36;
+  --violet: 167 139 250;
+  --sky: 56 189 248;
 }
 
 html,
@@ -17,14 +63,6 @@ body {
   @apply bg-ink-950 text-ink-100 font-sans antialiased;
   overflow: hidden;
   user-select: none;
-}
-
-/* Draggable window regions (custom title bar). */
-.drag {
-  -webkit-app-region: drag;
-}
-.no-drag {
-  -webkit-app-region: no-drag;
 }
 
 /* Thin, unobtrusive scrollbars. */
@@ -53,7 +91,7 @@ body {
   background: linear-gradient(
     90deg,
     transparent,
-    rgba(249, 115, 22, 0.35),
+    rgb(var(--brand-500) / 0.6),
     transparent
   );
   @apply animate-shimmer;
@@ -62,4 +100,30 @@ body {
 input,
 textarea {
   user-select: text;
+}
+
+/* Long lists stay quick: rows off screen aren't laid out. */
+.list-row {
+  content-visibility: auto;
+  contain-intrinsic-height: auto 34px;
+}
+
+:focus-visible {
+  outline: 2px solid rgb(var(--brand-500));
+  outline-offset: -2px;
+}
+
+/* The selected row already shows where the keyboard is. */
+[role="listbox"]:focus-visible,
+[role="dialog"]:focus-visible {
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

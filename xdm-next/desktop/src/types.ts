@@ -56,6 +56,8 @@ export interface DownloadItem {
   auto_paused?: boolean;
   connections?: number;
   note?: string | null;
+  quality?: string | null;
+  speed_limit?: number;
 }
 
 /** A link found and checked by the link grabber. */
@@ -144,6 +146,10 @@ export interface Settings {
   remove_completed: boolean;
   category_folders: boolean;
   folder_rules: FolderRule[];
+  use_trash: boolean;
+  video_quality: string;
+  cookies_browser: string;
+  auto_update_helpers: boolean;
   auto_extract: boolean;
   delete_archive_after_extract: boolean;
   archive_passwords: string[];
@@ -152,14 +158,42 @@ export interface Settings {
   schedule: ScheduleEntry[];
   watch_folder: string;
   clipboard_monitor: boolean;
-  on_finish: "nothing" | "sleep" | "quit";
+  on_finish: "nothing" | "sleep" | "shutdown" | "quit";
   prevent_sleep: boolean;
 }
 
-export type FilterKey =
-  | "all"
-  | "active"
-  | "completed"
-  | "paused"
-  | "videos"
-  | "settings";
+/** What the list shows: a group, optionally narrowed to one category. */
+export type Group = "all" | "unfinished" | "finished";
+export type Category = "archive" | "document" | "audio" | "program" | "video" | "image" | "torrent";
+export type FilterKey = Group | `${Group}:${Category}` | "media" | "settings";
+
+export interface VideoOptions {
+  container: string;
+  subtitles: string[];
+  embed_thumbnail: boolean;
+}
+
+/** What a video page has to offer. */
+export interface VideoInfo {
+  url: string;
+  title: string;
+  uploader?: string | null;
+  duration: number;
+  thumbnail?: string | null;
+  live: boolean;
+  has_audio: boolean;
+  qualities: { height: number; fps: number; size: number }[];
+  subtitles: { code: string; name: string; auto: boolean }[];
+  playlist: boolean;
+  entries: { url: string; title: string; duration: number }[];
+}
+
+export interface HelpersInfo {
+  ready: boolean;
+  helpers: {
+    name: string;
+    origin: "own" | "system" | "missing";
+    version?: string | null;
+    path?: string | null;
+  }[];
+}

@@ -245,6 +245,8 @@ pub fn open(dir: &PathBuf, patch: serde_json::Value) -> Manager {
     // Keep retries quick so the suite stays fast.
     s["retry_delay_secs"] = 0.into();
     s["stall_timeout_secs"] = 2.into();
+    // Tests mustn't fill the developer's Trash.
+    s["use_trash"] = false.into();
     for (k, v) in patch.as_object().unwrap() {
         s[k] = v.clone();
     }

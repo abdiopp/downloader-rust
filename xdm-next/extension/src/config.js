@@ -3,7 +3,7 @@
 // Base URL of the local HTTP bridge exposed by the XDM desktop app.
 export const BRIDGE_BASE_URL = 'http://127.0.0.1:8597';
 
-// Bridge endpoints. Every one of these returns the full `/sync` payload.
+// Bridge endpoints. Unless noted, each returns the full `/sync` payload.
 export const ENDPOINTS = {
   sync: '/sync',
   download: '/download',
@@ -11,6 +11,9 @@ export const ENDPOINTS = {
   vid: '/vid',
   clear: '/clear',
   tabUpdate: '/tab-update',
+  // These two answer the request itself, not with the sync payload.
+  videoInfo: '/video-info',
+  videoGrab: '/video-grab',
 };
 
 // chrome.alarms names. MV3 clamps the minimum period to 1 minute, so we

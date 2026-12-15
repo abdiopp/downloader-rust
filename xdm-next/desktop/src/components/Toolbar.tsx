@@ -1,99 +1,152 @@
-import { Search, Plus, Pause, Play, ListX } from "lucide-react";
+import {
+  CalendarClock,
+  CirclePause,
+  CirclePlay,
+  CircleStop,
+  Film,
+  Link2,
+  ListX,
+  Magnet,
+  PanelBottom,
+  Settings,
+  Trash2,
+  type LucideIcon,
+} from "lucide-react";
 import { useStore } from "../store";
 import { api } from "../lib/api";
-import type { FilterKey } from "../types";
+import { canResume, isBusy, isDone } from "../lib/downloads";
 
-const TITLES: Record<FilterKey, string> = {
-  all: "All Downloads",
-  active: "Active",
-  completed: "Completed",
-  paused: "Paused & Failed",
-  videos: "Detected Media",
-  settings: "Settings",
-};
-
-function Bulk({
+function Tool({
+  icon: Icon,
+  label,
   title,
+  color,
   disabled,
+  pressed,
   onClick,
-  children,
 }: {
-  title: string;
-  disabled: boolean;
+  icon: LucideIcon;
+  label: string;
+  title?: string;
+  color: string;
+  disabled?: boolean;
+  pressed?: boolean;
   onClick: () => void;
-  children: React.ReactNode;
 }) {
   return (
     <button
-      title={title}
-      aria-label={title}
-      disabled={disabled}
       onClick={onClick}
-      className="grid h-8 w-8 place-items-center rounded-lg text-ink-300 transition hover:bg-ink-800 hover:text-ink-100 disabled:opacity-30 disabled:hover:bg-transparent"
+      disabled={disabled}
+      aria-pressed={pressed}
+      title={title ?? label}
+      className={`flex h-[58px] min-w-[68px] flex-col items-center justify-center gap-1 rounded-lg px-2 text-ink-200 transition-colors enabled:hover:bg-ink-800 enabled:active:bg-ink-750 disabled:text-ink-600 ${
+        pressed ? "bg-ink-800" : ""
+      }`}
     >
-      {children}
+      <Icon size={23} strokeWidth={1.75} className={disabled ? "" : color} />
+      <span className="whitespace-nowrap text-[11.5px]">{label}</span>
     </button>
   );
 }
 
-export function Toolbar({ onAdd }: { onAdd: () => void }) {
-  const filter = useStore((s) => s.filter);
-  const search = useStore((s) => s.search);
-  const setSearch = useStore((s) => s.setSearch);
+const Divider = () => <span aria-hidden className="mx-1 h-9 w-px shrink-0 bg-ink-700" />;
 
-  const downloads = useStore((s) => s.downloads);
-  const has = (...states: string[]) => downloads.some((d) => states.includes(d.state));
+export function Toolbar() {
+  const { downloads, selected, filter, details, settingsTab } = useStore();
+  const { openAdd, openVideo, openSettings, setFilter, askRemove, toggleDetails, notify } =
+    useStore.getState();
+
+  const picked = downloads.filter((d) => selected.includes(d.id));
+  // With nothing selected, Resume and Stop act on everything.
+  const resumable = picked.length ? picked.filter(canResume) : downloads.filter((d) => d.state === "paused");
+  const busy = (picked.length ? picked : downloads).filter(isBusy);
+  const settings = filter === "settings";
+  const scheduling = settings && settingsTab === "automation";
+
+  const addTorrent = async () => {
+    const path = await api.pickLinkFile().catch(() => null);
+    if (!path) return;
+    if (/\.torrent$/i.test(path)) openAdd(path);
+    else api.importFile(path).catch(notify);
+  };
 
   return (
-    <div className="flex h-14 shrink-0 items-center gap-3 border-b border-ink-800 px-5">
-      <h1 className="text-[15px] font-semibold tracking-tight text-ink-100">
-        {TITLES[filter]}
-      </h1>
-
-      <div className="ml-auto flex items-center gap-2">
-        {filter !== "videos" && (
-          <div className="mr-1 flex items-center">
-            <Bulk
-              title="Pause all"
-              disabled={!has("downloading", "connecting", "queued", "assembling")}
-              onClick={() => api.pauseAll()}
-            >
-              <Pause size={16} />
-            </Bulk>
-            <Bulk title="Resume all" disabled={!has("paused")} onClick={() => api.resumeAll()}>
-              <Play size={16} />
-            </Bulk>
-            <Bulk
-              title="Clear completed from the list (keeps the files)"
-              disabled={!has("completed")}
-              onClick={() => api.clearCompleted()}
-            >
-              <ListX size={16} />
-            </Bulk>
-          </div>
-        )}
-        {filter !== "videos" && (
-          <div className="relative">
-            <Search
-              size={15}
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-500"
-            />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search downloads"
-              className="w-56 rounded-lg border border-ink-700 bg-ink-850 py-1.5 pl-8 pr-3 text-sm text-ink-100 placeholder:text-ink-500 outline-none transition focus:border-brand-500/60 focus:ring-2 focus:ring-brand-500/20"
-            />
-          </div>
-        )}
-        <button
-          onClick={onAdd}
-          className="flex items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-800 px-3 py-1.5 text-sm font-medium text-ink-100 transition hover:border-ink-600 hover:bg-ink-750"
-        >
-          <Plus size={15} />
-          Add
-        </button>
-      </div>
+    <div
+      role="toolbar"
+      aria-label="Downloads"
+      className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b border-ink-700 bg-ink-950 px-2 pb-1.5"
+    >
+      <Tool icon={Link2} label="Add URL" color="text-emerald-400" onClick={() => openAdd()} />
+      <Tool
+        icon={Film}
+        label="Add video"
+        title="Download a video, its sound or a playlist from a web page"
+        color="text-rose-400"
+        onClick={() => openVideo({ url: "" })}
+      />
+      <Tool
+        icon={Magnet}
+        label="Add torrent"
+        title="Open a .torrent, metalink or link list file"
+        color="text-violet-400"
+        onClick={addTorrent}
+      />
+      <Divider />
+      <Tool
+        icon={CirclePlay}
+        label={picked.length ? "Resume" : "Resume all"}
+        color="text-emerald-400"
+        disabled={!resumable.length}
+        onClick={() =>
+          picked.length ? resumable.forEach((d) => api.resume(d.id)) : api.resumeAll()
+        }
+      />
+      <Tool
+        icon={picked.length ? CirclePause : CircleStop}
+        label={picked.length ? "Pause" : "Pause all"}
+        color="text-amber-400"
+        disabled={!busy.length}
+        onClick={() => (picked.length ? busy.forEach((d) => api.pause(d.id)) : api.pauseAll())}
+      />
+      <Tool
+        icon={Trash2}
+        label="Delete"
+        color="text-rose-400"
+        disabled={!picked.length}
+        onClick={() => askRemove(selected)}
+      />
+      <Tool
+        icon={ListX}
+        label="Clear finished"
+        title="Take finished downloads off the list (the files stay)"
+        color="text-sky-400"
+        disabled={!downloads.some(isDone)}
+        onClick={() => api.clearCompleted()}
+      />
+      <Divider />
+      <Tool
+        icon={CalendarClock}
+        label="Scheduler"
+        color="text-brand-400"
+        pressed={scheduling}
+        onClick={() => (scheduling ? setFilter("all") : openSettings("automation"))}
+      />
+      <Tool
+        icon={Settings}
+        label="Settings"
+        color="text-sky-400"
+        pressed={settings && !scheduling}
+        onClick={() => (settings && !scheduling ? setFilter("all") : openSettings())}
+      />
+      <span className="flex-1" />
+      <Tool
+        icon={PanelBottom}
+        label="Details"
+        title="Show or hide the details of the selected download"
+        color="text-ink-300"
+        pressed={details}
+        onClick={toggleDetails}
+      />
     </div>
   );
 }

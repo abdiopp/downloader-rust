@@ -1,10 +1,9 @@
-import { useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { Search } from "lucide-react";
+import { useStore } from "../store";
+import { IS_TAURI } from "../lib/api";
+import { IS_MAC } from "../lib/downloads";
 
-const isMac =
-  typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
-
-/** The XDM Next brand mark: a rounded gradient square with a download glyph. */
+/** The brand mark: a rounded gradient square with a download glyph. */
 export function BrandMark({ size = 22 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden>
@@ -25,29 +24,35 @@ export function BrandMark({ size = 22 }: { size?: number }) {
 }
 
 export function TitleBar() {
-  const [port, setPort] = useState<number | null>(null);
-
-  useEffect(() => {
-    api.bridgePort().then(setPort).catch(() => setPort(null));
-  }, []);
+  const search = useStore((s) => s.search);
+  const setSearch = useStore((s) => s.setSearch);
 
   return (
     <header
-      className="drag flex h-11 shrink-0 items-center justify-between border-b border-ink-800 bg-ink-950/80 backdrop-blur"
-      style={{ paddingLeft: isMac ? 78 : 14 }}
+      data-tauri-drag-region
+      className="flex h-11 shrink-0 items-center gap-2 bg-ink-950 pr-3"
+      // Room for the window buttons, which macOS draws over the page.
+      style={{ paddingLeft: IS_MAC && IS_TAURI ? 82 : 14 }}
     >
-      <div className="flex items-center gap-2">
-        <BrandMark size={20} />
-        <span className="text-[13px] font-semibold tracking-tight text-ink-100">
-          XDM <span className="text-brand-400">Next</span>
-        </span>
-      </div>
-      <div className="no-drag flex items-center gap-1.5 rounded-full border border-ink-800 bg-ink-900/60 py-1 pl-2 pr-2.5 mr-4 text-[11px] text-ink-300">
-        <span className="relative flex h-2 w-2">
-          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400/60" />
-          <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
-        </span>
-        <span>Bridge{port ? ` · :${port}` : ""}</span>
+      <BrandMark size={20} />
+      <span data-tauri-drag-region className="text-[13px] font-semibold text-ink-100">
+        XDM Next
+      </span>
+      <div className="relative ml-auto">
+        <Search
+          size={14}
+          className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-500"
+        />
+        <input
+          id="search"
+          type="search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          onKeyDown={(e) => e.key === "Escape" && (setSearch(""), e.currentTarget.blur())}
+          placeholder="Search downloads"
+          aria-label="Search downloads"
+          className="h-7 w-60 rounded-md border border-ink-700 bg-ink-900 pl-8 pr-2 text-[13px] text-ink-100 outline-none placeholder:text-ink-500 focus:border-brand-500"
+        />
       </div>
     </header>
   );

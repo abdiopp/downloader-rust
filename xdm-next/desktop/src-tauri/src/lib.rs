@@ -14,7 +14,7 @@ use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use xdm_engine::{
     grab::Link, models::OnFinish, AddRequest, DownloadItem, DownloadState, EngineEvent, EventSink,
-    Manager, MediaItem, Settings,
+    Manager, MediaItem, Settings, VideoOptions,
 };
 
 /// A long-lived multi-threaded tokio runtime for all engine work.
@@ -64,15 +64,105 @@ async fn grab_links(mgr: State<'_, Manager>, text: String) -> Result<Vec<Link>, 
     Ok(mgr.grab_links(text).await)
 }
 
-/// Queue links chosen in the link grabber, optionally into a sub-folder.
+/// Look up what a video page offers.
 #[tauri::command]
-fn add_links(mgr: State<'_, Manager>, links: Vec<Link>, package: Option<String>) {
-    let dir = package.filter(|p| !p.trim().is_empty()).map(|p| {
+async fn lookup_video(
+    mgr: State<'_, Manager>,
+    url: String,
+) -> Result<xdm_engine::ytdlp::VideoInfo, String> {
+    mgr.lookup_video(&url, None).await
+}
+
+#[derive(serde::Deserialize)]
+struct VideoPick {
+    url: String,
+    title: String,
+}
+
+/// Queue one video, or several from a playlist into a folder of their own.
+#[tauri::command]
+fn add_videos(
+    mgr: State<'_, Manager>,
+    videos: Vec<VideoPick>,
+    quality: String,
+    options: VideoOptions,
+    folder: Option<String>,
+) {
+    let dir = subfolder(&mgr, folder);
+    // Each new download goes to the top of the list.
+    for v in videos.into_iter().rev() {
+        mgr.add_video(v.url, &v.title, Some(quality.clone()), options.clone(), None, dir.clone());
+    }
+}
+
+#[tauri::command]
+fn set_download_limit(mgr: State<'_, Manager>, id: String, rate: u64) {
+    mgr.set_speed_limit(&id, rate);
+}
+
+#[derive(serde::Serialize)]
+struct HelpersInfo {
+    ready: bool,
+    helpers: Vec<xdm_engine::helpers::Status>,
+}
+
+#[tauri::command]
+fn get_helpers() -> HelpersInfo {
+    HelpersInfo { ready: xdm_engine::helpers::is_ready(), helpers: xdm_engine::helpers::status() }
+}
+
+/// Returns the new version, or nothing if yt-dlp was up to date.
+#[tauri::command]
+async fn update_helpers(mgr: State<'_, Manager>) -> Result<Option<String>, String> {
+    mgr.update_helpers().await
+}
+
+/// Copy the browser extension somewhere it can stay (a browser loads it from
+/// that folder on every start) and show it.
+#[tauri::command]
+fn show_extension(app: AppHandle) -> Result<String, String> {
+    let from = if cfg!(debug_assertions) {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extension")
+    } else {
+        app.path().resource_dir().map_err(|e| e.to_string())?.join("extension")
+    };
+    let to = xdm_engine::default_data_dir().join("browser-extension");
+    copy_dir(&from, &to).map_err(|e| format!("Couldn't copy the extension: {e}"))?;
+    app.opener()
+        .reveal_item_in_dir(to.join("manifest.json"))
+        .map_err(|e| e.to_string())?;
+    Ok(to.to_string_lossy().to_string())
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let target = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_dir(&e.path(), &target)?;
+        } else {
+            // Read and write, rather than copy, so no quarantine mark follows.
+            std::fs::write(target, std::fs::read(e.path())?)?;
+        }
+    }
+    Ok(())
+}
+
+/// A folder of the given name inside the download folder.
+fn subfolder(mgr: &Manager, name: Option<String>) -> Option<String> {
+    name.filter(|p| !p.trim().is_empty()).map(|p| {
         std::path::Path::new(&mgr.settings().download_dir)
             .join(xdm_engine::util::sanitize_filename(&p))
             .to_string_lossy()
             .to_string()
-    });
+    })
+}
+
+/// Queue links chosen in the link grabber, optionally into a sub-folder.
+#[tauri::command]
+fn add_links(mgr: State<'_, Manager>, links: Vec<Link>, package: Option<String>) {
+    let dir = subfolder(&mgr, package);
     for l in links {
         mgr.add_link(l, dir.clone());
     }
@@ -154,8 +244,13 @@ fn remove_download(mgr: State<'_, Manager>, id: String, delete_file: bool) {
 }
 
 #[tauri::command]
-fn grab_media(mgr: State<'_, Manager>, id: String, quality: Option<String>) {
-    mgr.grab_media(&id, quality);
+fn grab_media(
+    mgr: State<'_, Manager>,
+    id: String,
+    quality: Option<String>,
+    options: Option<VideoOptions>,
+) {
+    mgr.grab_media(&id, quality, options.unwrap_or_default());
 }
 
 #[tauri::command]
@@ -351,6 +446,15 @@ fn on_queue_finished(app: &AppHandle) {
     match action {
         OnFinish::Nothing => {}
         OnFinish::Quit => app.exit(0),
+        OnFinish::Shutdown => {
+            // Both give the user a minute to call it off.
+            #[cfg(target_os = "macos")]
+            let _ = std::process::Command::new("/usr/bin/osascript")
+                .args(["-e", "tell application \"loginwindow\" to «event aevtrsdn»"])
+                .spawn();
+            #[cfg(windows)]
+            let _ = std::process::Command::new("shutdown.exe").args(["/s", "/t", "60"]).spawn();
+        }
         OnFinish::Sleep => {
             #[cfg(target_os = "macos")]
             let _ = std::process::Command::new("/usr/bin/pmset").arg("sleepnow").spawn();
@@ -475,25 +579,25 @@ pub fn run() {
                 EngineEvent::MediaChanged => {
                     let _ = app_handle.emit("media-changed", ());
                 }
+                EngineEvent::HelpersChanged => {
+                    let _ = app_handle.emit("helpers-changed", ());
+                }
                 EngineEvent::QueueFinished => on_queue_finished(&app_handle),
             });
 
-            // Point the engine at the bundled binaries dir (yt-dlp) so it can
-            // resolve streaming-site downloads. In dev this is the crate's
-            // `binaries/`; in a bundle it's the app resource directory.
-            let bin_dir = if cfg!(debug_assertions) {
-                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries")
+            // The installer carries yt-dlp, ffmpeg and Deno; they are unpacked
+            // into the data folder on first launch.
+            let shipped = if cfg!(debug_assertions) {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("helpers")
             } else {
-                app.path()
-                    .resource_dir()
-                    .map(|d| d.join("binaries"))
-                    .unwrap_or_default()
+                app.path().resource_dir().map(|d| d.join("helpers")).unwrap_or_default()
             };
-            std::env::set_var("XDM_BIN_DIR", &bin_dir);
-
             let data_dir = xdm_engine::default_data_dir();
+            xdm_engine::helpers::init(data_dir.join("helpers"), shipped);
+
             let manager = Manager::new(data_dir, rt_handle(), sink);
             app.manage(manager.clone());
+            manager.spawn_helpers();
             spawn_sleep_guard(manager.clone());
             #[cfg(target_os = "macos")]
             spawn_clipboard_watch(app.handle().clone(), manager.clone());
@@ -550,6 +654,12 @@ pub fn run() {
             retry_download,
             remove_download,
             grab_media,
+            lookup_video,
+            add_videos,
+            set_download_limit,
+            get_helpers,
+            update_helpers,
+            show_extension,
             clear_media,
             get_settings,
             set_settings,

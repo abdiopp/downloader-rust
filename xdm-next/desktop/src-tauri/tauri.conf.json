@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "XDM Next",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "com.xdmnext.app",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "npm run helpers && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run helpers && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -21,8 +21,7 @@
         "fullscreen": false,
         "center": true,
         "decorations": true,
-        "titleBarStyle": "Overlay",
-        "theme": "Dark"
+        "titleBarStyle": "Overlay"
       }
     ],
     "security": {
@@ -31,9 +30,15 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["dmg", "app", "msi", "nsis"],
+    "targets": [
+      "app",
+      "dmg",
+      "nsis"
+    ],
     "resources": {
-      "binaries/yt-dlp": "binaries/yt-dlp"
+      "helpers/": "helpers/",
+      "../../extension/": "extension/",
+      "../THIRD-PARTY.md": "THIRD-PARTY.md"
     },
     "icon": [
       "icons/32x32.png",
@@ -44,7 +49,19 @@
     ],
     "category": "Utility",
     "shortDescription": "A modern, fast download manager",
-    "longDescription": "XDM Next is a modern download accelerator with multi-connection segmented downloads, resume support, and browser integration for grabbing videos and files."
+    "longDescription": "XDM Next downloads files over several connections at once, resumes them, saves videos and music from web pages, and downloads torrents. Everything it needs is included.",
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "signingIdentity": "-"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
   },
   "plugins": {}
 }

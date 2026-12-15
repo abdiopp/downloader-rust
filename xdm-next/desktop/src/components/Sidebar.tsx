@@ -1,146 +1,120 @@
-import {
-  Plus,
-  ListChecks,
-  ArrowDownToLine,
-  CircleCheck,
-  CirclePause,
-  Film,
-  Settings as SettingsIcon,
-} from "lucide-react";
+import { useState } from "react";
+import { ChevronRight, CircleCheck, CircleDashed, Film, Layers, type LucideIcon } from "lucide-react";
 import { useStore } from "../store";
-import type { DownloadItem, FilterKey } from "../types";
-import { formatSpeed } from "../lib/format";
+import type { FilterKey, Group } from "../types";
+import { CATEGORIES, matches } from "../lib/downloads";
 
-const isActive = (d: DownloadItem) =>
-  d.state === "downloading" ||
-  d.state === "connecting" ||
-  d.state === "queued" ||
-  d.state === "assembling";
-
-interface NavDef {
-  key: FilterKey;
-  label: string;
-  icon: typeof ListChecks;
-  count?: (d: DownloadItem[], mediaCount: number) => number;
-}
-
-const NAV: NavDef[] = [
-  { key: "all", label: "All Downloads", icon: ListChecks, count: (d) => d.length },
-  {
-    key: "active",
-    label: "Active",
-    icon: ArrowDownToLine,
-    count: (d) => d.filter(isActive).length,
-  },
-  {
-    key: "completed",
-    label: "Completed",
-    icon: CircleCheck,
-    count: (d) => d.filter((x) => x.state === "completed").length,
-  },
-  {
-    key: "paused",
-    label: "Paused",
-    icon: CirclePause,
-    count: (d) => d.filter((x) => x.state === "paused" || x.state === "failed").length,
-  },
-  {
-    key: "videos",
-    label: "Detected Media",
-    icon: Film,
-    count: (_d, m) => m,
-  },
+const GROUPS: { key: Group; label: string; icon: LucideIcon }[] = [
+  { key: "all", label: "All downloads", icon: Layers },
+  { key: "unfinished", label: "Unfinished", icon: CircleDashed },
+  { key: "finished", label: "Finished", icon: CircleCheck },
 ];
 
-export function Sidebar({ onAdd }: { onAdd: () => void }) {
-  const filter = useStore((s) => s.filter);
-  const setFilter = useStore((s) => s.setFilter);
-  const downloads = useStore((s) => s.downloads);
-  const media = useStore((s) => s.media);
+function Item({
+  label,
+  icon: Icon,
+  color = "text-ink-400",
+  count,
+  active,
+  indent,
+  open,
+  onToggle,
+  onClick,
+}: {
+  label: string;
+  icon: LucideIcon;
+  color?: string;
+  count: number;
+  active: boolean;
+  indent?: boolean;
+  open?: boolean;
+  onToggle?: () => void;
+  onClick: () => void;
+}) {
+  return (
+    <div
+      className={`flex h-7 items-center rounded-md ${
+        active ? "bg-brand-500/15 text-ink-100" : "text-ink-300 hover:bg-ink-800 hover:text-ink-100"
+      }`}
+    >
+      {onToggle ? (
+        <button
+          onClick={onToggle}
+          aria-expanded={open}
+          aria-label={`${open ? "Hide" : "Show"} categories of ${label}`}
+          className="grid h-7 w-6 shrink-0 place-items-center text-ink-500 hover:text-ink-100"
+        >
+          <ChevronRight size={13} className={`transition-transform ${open ? "rotate-90" : ""}`} />
+        </button>
+      ) : (
+        <span className={indent ? "w-9 shrink-0" : "w-6 shrink-0"} />
+      )}
+      <button
+        onClick={onClick}
+        aria-current={active || undefined}
+        className="flex h-full min-w-0 flex-1 items-center gap-2 pr-2 text-left text-[13px]"
+      >
+        <Icon size={15} className={`shrink-0 ${color}`} />
+        <span className="flex-1 truncate">{label}</span>
+        {count > 0 && <span className="text-xs tabular-nums text-ink-500">{count}</span>}
+      </button>
+    </div>
+  );
+}
 
-  const totalSpeed = downloads
-    .filter((d) => d.state === "downloading")
-    .reduce((sum, d) => sum + d.speed, 0);
+export function Sidebar() {
+  const { filter, setFilter, downloads, media } = useStore();
+  const [open, setOpen] = useState<Record<Group, boolean>>({
+    all: true,
+    unfinished: false,
+    finished: false,
+  });
+  const count = (f: FilterKey) => downloads.filter((d) => matches(d, f)).length;
 
   return (
-    <aside className="flex w-60 shrink-0 flex-col border-r border-ink-800 bg-ink-950">
-      <div className="p-3">
-        <button
-          onClick={onAdd}
-          className="no-drag flex w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-b from-brand-500 to-brand-600 px-3 py-2.5 text-sm font-semibold text-white shadow-glow transition hover:from-brand-400 hover:to-brand-500 active:scale-[0.98]"
-        >
-          <Plus size={16} strokeWidth={2.5} />
-          New Download
-        </button>
-      </div>
-
-      <div className="px-4 pb-1.5 pt-1 text-[10px] font-semibold uppercase tracking-wider text-ink-500">
-        Library
-      </div>
-      <nav className="flex-1 space-y-0.5 px-2">
-        {NAV.map((item) => {
-          const active = filter === item.key;
-          const count = item.count?.(downloads, media.length) ?? 0;
-          return (
-            <button
-              key={item.key}
-              onClick={() => setFilter(item.key)}
-              className={`group relative flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition ${
-                active
-                  ? "bg-brand-500/10 text-ink-100"
-                  : "text-ink-300 hover:bg-ink-850 hover:text-ink-100"
-              }`}
-            >
-              {active && (
-                <span className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-brand-500" />
-              )}
-              <item.icon
-                size={17}
-                className={active ? "text-brand-400" : "text-ink-400 group-hover:text-ink-200"}
-              />
-              <span className="flex-1 text-left">{item.label}</span>
-              {count > 0 && (
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${
-                    active ? "bg-brand-500/20 text-brand-300" : "bg-ink-800 text-ink-400"
-                  }`}
-                >
-                  {count}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </nav>
-
-      <div className="px-2 pb-2">
-        <button
-          onClick={() => setFilter("settings")}
-          className={`group relative flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition ${
-            filter === "settings"
-              ? "bg-brand-500/10 text-ink-100"
-              : "text-ink-300 hover:bg-ink-850 hover:text-ink-100"
-          }`}
-        >
-          {filter === "settings" && (
-            <span className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-brand-500" />
-          )}
-          <SettingsIcon
-            size={17}
-            className={filter === "settings" ? "text-brand-400" : "text-ink-400 group-hover:text-ink-200"}
+    <nav
+      aria-label="Categories"
+      className="w-52 shrink-0 space-y-px overflow-y-auto border-r border-ink-700 bg-ink-950 p-2"
+    >
+      {GROUPS.map((g) => (
+        <div key={g.key} className="space-y-px">
+          <Item
+            label={g.label}
+            icon={g.icon}
+            count={count(g.key)}
+            active={filter === g.key}
+            open={open[g.key]}
+            onToggle={() => setOpen((o) => ({ ...o, [g.key]: !o[g.key] }))}
+            onClick={() => setFilter(g.key)}
           />
-          Settings
-        </button>
-      </div>
-
-      <div className="border-t border-ink-800 px-4 py-3">
-        <div className="text-[11px] uppercase tracking-wide text-ink-500">
-          Total speed
+          {open[g.key] &&
+            CATEGORIES.map((c) => {
+              const key: FilterKey = `${g.key}:${c.key}`;
+              return (
+                <Item
+                  key={key}
+                  indent
+                  label={c.label}
+                  icon={c.icon}
+                  color={c.color}
+                  count={count(key)}
+                  active={filter === key}
+                  onClick={() => setFilter(key)}
+                />
+              );
+            })}
         </div>
-        <div className="mt-0.5 font-mono text-sm text-brand-400">
-          {totalSpeed > 0 ? formatSpeed(totalSpeed) : "Idle"}
-        </div>
+      ))}
+      <div className="!mt-2 border-t border-ink-700 pt-2">
+        <Item
+          label="Found in browser"
+          icon={Film}
+          color="text-rose-400"
+          count={media.length}
+          active={filter === "media"}
+          onClick={() => setFilter("media")}
+        />
       </div>
-    </aside>
+    </nav>
   );
 }

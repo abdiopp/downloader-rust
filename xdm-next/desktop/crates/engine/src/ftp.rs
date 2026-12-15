@@ -204,7 +204,7 @@ async fn attempt(job: &Job, t: &Target, file: Arc<std::fs::File>) -> Result<(), 
             Ok(Ok(n)) => n,
         };
         sink.push(&buf[..n]).await.map_err(|e| fail(e, false))?;
-        let wait = job.limiter.take(n);
+        let wait = job.limiter.take(n).max(job.own_limiter.take(n));
         if !wait.is_zero() && job.control.sleep(wait).await.is_some_and(|s| s != Signal::Run) {
             break Ok(());
         }

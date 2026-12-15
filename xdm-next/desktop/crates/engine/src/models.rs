@@ -164,6 +164,12 @@ pub struct DownloadItem {
     /// yt-dlp quality/format key (best/1080/720/…/mp3/m4a). None = default.
     #[serde(default)]
     pub quality: Option<String>,
+    /// Container, subtitles and extras for yt-dlp downloads.
+    #[serde(default)]
+    pub video: VideoOptions,
+    /// Speed limit for this download alone in bytes/sec (0 = none).
+    #[serde(default)]
+    pub speed_limit: u64,
     /// Total size in bytes, if known (0 = unknown).
     pub total_size: u64,
     /// Bytes transferred so far.
@@ -284,6 +290,18 @@ pub struct MediaItem {
     pub headers: HashMap<String, String>,
 }
 
+/// How a video is saved.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoOptions {
+    /// `mkv`, or anything else for `mp4`.
+    pub container: String,
+    /// Language codes of subtitles to embed.
+    pub subtitles: Vec<String>,
+    /// Use the thumbnail as the file's cover.
+    pub embed_thumbnail: bool,
+}
+
 /// What to do when the target file already exists.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -303,6 +321,7 @@ pub enum OnFinish {
     #[default]
     Nothing,
     Sleep,
+    Shutdown,
     Quit,
 }
 
@@ -364,7 +383,7 @@ pub struct Settings {
     pub bridge_enabled: bool,
     /// Whether monitoring is enabled (reported to the extension).
     pub monitoring_enabled: bool,
-    /// UI theme.
+    /// UI theme: `light`, `dark` or `system`.
     pub theme: String,
     // ---- reliability ----
     /// Consecutive failures without progress before giving up.
@@ -388,6 +407,15 @@ pub struct Settings {
     /// Sort downloads into Video/Audio/Documents/… folders.
     pub category_folders: bool,
     pub folder_rules: Vec<FolderRule>,
+    /// Deleting a finished file moves it to the Trash / Recycle Bin.
+    pub use_trash: bool,
+    // ---- videos ----
+    /// Quality used when none is picked: `best`, a height, or an audio format.
+    pub video_quality: String,
+    /// Browser whose sign-in is used for videos that need one. Empty = none.
+    pub cookies_browser: String,
+    /// Keep yt-dlp up to date automatically.
+    pub auto_update_helpers: bool,
     // ---- archives ----
     pub auto_extract: bool,
     pub delete_archive_after_extract: bool,
@@ -449,7 +477,7 @@ impl Default for Settings {
             speed_limit: 0,
             bridge_enabled: true,
             monitoring_enabled: true,
-            theme: "dark".to_string(),
+            theme: "system".to_string(),
             max_retries: 5,
             retry_delay_secs: 3,
             stall_timeout_secs: 30,
@@ -461,6 +489,10 @@ impl Default for Settings {
             remove_completed: false,
             category_folders: false,
             folder_rules: Vec::new(),
+            use_trash: true,
+            video_quality: "best".to_string(),
+            cookies_browser: String::new(),
+            auto_update_helpers: true,
             auto_extract: false,
             delete_archive_after_extract: false,
             archive_passwords: Vec::new(),

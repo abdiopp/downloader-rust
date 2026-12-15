@@ -72,6 +72,25 @@ export class Connector {
     }
   }
 
+  /**
+   * POST to an endpoint that answers the request itself. Looking up a page
+   * takes a while, so it gets far longer than a sync. Null = app not running.
+   */
+  async ask(path, data) {
+    try {
+      const res = await fetch(BRIDGE_BASE_URL + path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+        signal: AbortSignal.timeout(120_000),
+      });
+      return res.ok ? await res.json() : null;
+    } catch (err) {
+      warn(`request to ${path} failed:`, err?.message || err);
+      return null;
+    }
+  }
+
   /** GET /sync — pull the latest state. */
   sync() {
     return this._request(ENDPOINTS.sync, 'GET');

@@ -508,3 +508,19 @@ async fn chaos_never_corrupts() {
         assert!(r.item(&id).segments.is_empty());
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_download_can_be_limited() {
+    let size = 900_000;
+    let s = Server::start(Behavior { size, ..Default::default() }).await;
+    let r = Rig::new("ownlimit", json!({}));
+    let limited = r.mgr.add_request(AddRequest { paused: true, ..req(s.url("slow.bin")) });
+    r.mgr.set_speed_limit(&limited, 300_000);
+    let start = std::time::Instant::now();
+    r.mgr.resume(&limited);
+    let free = r.add(s.url("fast.bin"));
+    r.finish(&free, 10).await;
+    assert!(start.elapsed() < Duration::from_millis(1500), "the other download isn't limited");
+    assert!(r.finish(&limited, 15).await == s.expected());
+    assert!(start.elapsed() > Duration::from_millis(1800), "took {:?}", start.elapsed());
+}

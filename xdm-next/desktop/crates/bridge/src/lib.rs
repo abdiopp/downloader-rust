@@ -71,6 +71,8 @@ pub async fn serve(manager: Manager, port: u16) -> std::io::Result<()> {
         .route("/download", post(download))
         .route("/media", post(media))
         .route("/vid", post(vid))
+        .route("/video-info", post(video_info))
+        .route("/video-grab", post(video_grab))
         .route("/clear", post(clear))
         .route("/tab-update", post(tab_update))
         .layer(middleware::from_fn(guard))
@@ -213,9 +215,38 @@ async fn vid(State(mgr): State<Manager>, Json(body): Json<Value>) -> Json<Value>
         // The popup's quick "Download" uses best quality; the desktop app's
         // Grab flow offers an explicit quality/format picker.
         let quality = str_field(&body, "quality");
-        mgr.grab_media(&id, quality);
+        mgr.grab_media(&id, quality, Default::default());
     }
     Json(mgr.sync_json())
+}
+
+/// `POST /video-info` — what the page's video button can offer.
+async fn video_info(State(mgr): State<Manager>, Json(body): Json<Value>) -> Json<Value> {
+    let url = str_field(&body, "url").unwrap_or_default();
+    let page = normalize_video_page(&url).map_or(url, |(canonical, _)| canonical);
+    Json(match mgr.lookup_video(&page, str_field(&body, "cookie")).await {
+        Ok(info) => serde_json::json!({ "info": info }),
+        Err(error) => serde_json::json!({ "error": error }),
+    })
+}
+
+/// `POST /video-grab` — the user picked a quality on the page's video button.
+async fn video_grab(State(mgr): State<Manager>, Json(body): Json<Value>) -> Json<Value> {
+    let url = str_field(&body, "url").unwrap_or_default();
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Json(serde_json::json!({ "error": "That isn't a web address" }));
+    }
+    let page = normalize_video_page(&url).map_or(url, |(canonical, _)| canonical);
+    let title = clean_title(str_field(&body, "title").unwrap_or_default());
+    let id = mgr.add_video(
+        page,
+        &title,
+        str_field(&body, "quality").filter(|q| !q.is_empty()),
+        Default::default(),
+        str_field(&body, "cookie"),
+        None,
+    );
+    Json(serde_json::json!({ "id": id }))
 }
 
 async fn clear(State(mgr): State<Manager>) -> Json<Value> {

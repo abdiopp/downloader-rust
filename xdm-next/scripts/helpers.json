@@ -1,0 +1,38 @@
+{
+  "yt-dlp": {
+    "version": "2026.12.12",
+    "license": "Unlicense (bundled parts under their own licences, see the archive)",
+    "source": "https://github.com/yt-dlp/yt-dlp",
+    "base": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/",
+    "files": {
+      "macos-aarch64": ["yt-dlp_macos.zip", "29148ce37b511c90c7df1972b0c42746b20eef22dfc307224a1364ca3b5e1991"],
+      "macos-x86_64": ["yt-dlp_macos.zip", "29148ce37b511c90c7df1972b0c42746b20eef22dfc307224a1364ca3b5e1991"],
+      "windows-x86_64": ["yt-dlp_win.zip", "838224680e56894d2873fad6441c29a6f52641d96f7ecfd03dd3c799be53a9d7"],
+      "windows-aarch64": ["yt-dlp_win_arm64.zip", "90c1380673d50cf1e5d864328e04036c2199d08ea4205a165ddb386fa9364e1f"]
+    }
+  },
+  "ffmpeg": {
+    "version": "9.1-20261207",
+    "license": "See LICENSE-mdm-ffmpeg.txt in the release",
+    "source": "https://github.com/anefzaoui/mdm-ffmpeg",
+    "base": "https://github.com/anefzaoui/mdm-ffmpeg/releases/download/9.1-20261207/",
+    "files": {
+      "macos-aarch64": ["mdm-ffmpeg-9.1-20261207-macos-arm64.tar.xz", "749fd62b06106c72e814ac287da5d1cfe250e8ae9273148179284899e7f12deb"],
+      "macos-x86_64": ["mdm-ffmpeg-9.1-20261207-macos-x86_64.tar.xz", "f62e8781fd16a52704555071b4858bf47551de5826749ca934d5aeb3bfd5b635"],
+      "windows-x86_64": ["mdm-ffmpeg-9.1-20261207-win64.zip", "1f8b4d3c95e621a3ddc03c77dd4b082d3620f2233c4696f444789fa8bc2be1fd"],
+      "windows-aarch64": ["mdm-ffmpeg-9.1-20261207-winarm64.zip", "2baa046b10f512792410f9f93e3766040c1121fbeca2abf28b9346d5717461f6"]
+    }
+  },
+  "deno": {
+    "version": "2.9.9",
+    "license": "MIT",
+    "source": "https://github.com/denoland/deno",
+    "base": "https://github.com/denoland/deno/releases/download/v2.9.9/",
+    "files": {
+      "macos-aarch64": ["deno-aarch64-apple-darwin.zip", "09a92f9c78ae8f6215631156dd5585f038aa81f9e20d185d6f8a7dcfe925e17f"],
+      "macos-x86_64": ["deno-x86_64-apple-darwin.zip", "a9b39ef1fb1839eb3a5c37573f3967ce43be4ea0cc0592cacec7a924b2f9e6cb"],
+      "windows-x86_64": ["deno-x86_64-pc-windows-msvc.zip", "efdeb5d780faba02b4af2dddaaae6b360c188f97f0e43774df56e0240b7aeade"],
+      "windows-aarch64": ["deno-aarch64-pc-windows-msvc.zip", "ff26a561821d20dde72a982a69d5db2dfc70cec75abdfdf620666f4f076d9d41"]
+    }
+  }
+}

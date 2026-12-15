@@ -11,18 +11,18 @@ The app lives in **[`xdm-next/`](xdm-next/)** — see **[xdm-next/README.md](xdm
 ## At a glance
 
 - **Rust download engine** — multi-connection *segmented* HTTP downloads (IDM-style) with pause / resume and live per-connection progress.
-- **YouTube &amp; 1000+ sites** — resolved with a bundled **yt-dlp** and muxed with **ffmpeg**, with a quality picker.
+- **YouTube &amp; 1000+ sites** — real qualities, subtitles, sound-only and playlists. **yt-dlp**, **ffmpeg** and **Deno** are inside the installer: users install nothing else.
 - **BitTorrent** — magnet links &amp; `.torrent` files via the embedded **librqbit** engine, with a per-file picker for multi-file torrents and full torrent settings (DHT, UPnP, port, rate limits, seeding).
-- **Tauri v2 + React/Tailwind** — tiny native binaries and a clean, modern UI.
-- **Chrome extension** — captures downloads, detects streaming media, and hands them to the app over a local bridge.
+- **Tauri v2 + React/Tailwind** — one installer per system, with a light and a dark look.
+- **Chrome extension** — puts a *Download video* button on videos, captures downloads, and hands them to the app over a local bridge.
 
 ## Quick start
 
 ```bash
 cd xdm-next/desktop
-../scripts/fetch-ytdlp.sh   # once — vendors yt-dlp for streaming support
 npm install
-npm run tauri dev
+npm run tauri dev      # run it
+npm run tauri build    # make the installer
 ```
 
-Load the browser extension from `xdm-next/extension/` via `chrome://extensions` → Developer mode → Load unpacked.
+The extension is inside the app: **Settings → Browser → Show the extension folder**.

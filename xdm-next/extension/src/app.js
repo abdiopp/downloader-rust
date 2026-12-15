@@ -331,12 +331,12 @@ export class App {
     chrome.contextMenus.removeAll(() => {
       chrome.contextMenus.create({
         id: CONTEXT_DOWNLOAD,
-        title: 'Download with XDM',
+        title: 'Download with XDM Next',
         contexts: ['link', 'video', 'audio'],
       });
       chrome.contextMenus.create({
         id: CONTEXT_IMAGE,
-        title: 'Download image with XDM',
+        title: 'Download image with XDM Next',
         contexts: ['image'],
       });
     });
@@ -351,13 +351,21 @@ export class App {
     });
   }
 
-  async downloadUrl(url) {
+  /** Ask the app about a page's video, signed in as the browser is. */
+  async videoRequest({ type, url, title, quality }) {
+    const cookie = await this.getCookieString(url);
+    const path = type === 'video-info' ? ENDPOINTS.videoInfo : ENDPOINTS.videoGrab;
+    return this.connector.ask(path, { url, title, quality, cookie });
+  }
+
+  async downloadUrl(url, referrer) {
     const cookie = await this.getCookieString(url);
     const requestHeaders = {};
+    if (referrer) requestHeaders['Referer'] = [referrer];
     const ua = navigator.userAgent;
     if (ua) requestHeaders['User-Agent'] = [ua];
 
-    this.connector.postMessage(ENDPOINTS.download, {
+    return this.connector.postMessage(ENDPOINTS.download, {
       url,
       cookie,
       requestHeaders,
@@ -402,6 +410,16 @@ export class App {
           });
           sendResponse({ ok: true });
           return false;
+
+        // The video button on web pages (src/content.js).
+        case 'video-info':
+        case 'video-grab':
+          this.videoRequest(msg).then(sendResponse);
+          return true; // async response
+
+        case 'file-grab':
+          this.downloadUrl(msg.url, sender.url).then((ok) => sendResponse(ok ? {} : null));
+          return true; // async response
 
         case 'clear':
           this.connector.postMessage(ENDPOINTS.clear, {});

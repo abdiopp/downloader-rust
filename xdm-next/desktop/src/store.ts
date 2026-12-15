@@ -1,123 +1,193 @@
 import { create } from "zustand";
-import type { DownloadItem, FilterKey, MediaItem, Settings } from "./types";
+import type { DownloadItem, FilterKey, HelpersInfo, MediaItem, Settings } from "./types";
 import { api } from "./lib/api";
+
+export type SortKey = "name" | "size" | "status" | "eta" | "speed" | "added";
+export interface Sort {
+  key: SortKey;
+  desc: boolean;
+}
+
+/** A video look-up in progress: a pasted page, or media the extension found. */
+export interface VideoRequest {
+  url: string;
+  title?: string;
+  mediaId?: string;
+}
+
+export type DetailsTab = "progress" | "connections" | "info";
+
+/** Speed samples kept per download for the graph. */
+const HISTORY = 90;
 
 interface AppState {
   downloads: DownloadItem[];
   media: MediaItem[];
   settings: Settings | null;
+  helpers: HelpersInfo | null;
   filter: FilterKey;
   search: string;
-  selectedId: string | null;
-  connected: boolean; // bridge/engine reachable
+  sort: Sort;
+  /** Ids of the selected rows; the last one clicked comes last. */
+  selected: string[];
+  details: boolean;
+  detailsTab: DetailsTab;
+  speeds: Record<string, number[]>;
   ready: boolean;
+  /** Settings page to open on. */
+  settingsTab: string;
   /** Links seen on the clipboard, waiting for the user to act on them. */
   clipboard: string | null;
-  /** Text the "New Download" dialog opens with; null while it's closed. */
+  /** Text the "New download" dialog opens with; null while it's closed. */
   adding: string | null;
+  video: VideoRequest | null;
+  /** Ids waiting for the user to confirm their removal. */
+  removing: string[] | null;
+  /** A short message at the bottom of the window. */
+  toast: string | null;
 
   init: () => Promise<void>;
   setFilter: (f: FilterKey) => void;
+  openSettings: (tab?: string) => void;
   setSearch: (s: string) => void;
-  select: (id: string | null) => void;
+  sortBy: (key: SortKey) => void;
+  select: (ids: string[]) => void;
+  toggleDetails: () => void;
+  showDetails: (tab: DetailsTab) => void;
 
   openAdd: (text?: string) => void;
   closeAdd: () => void;
+  openVideo: (v: VideoRequest | null) => void;
+  askRemove: (ids: string[] | null) => void;
+  notify: (message: unknown) => void;
   dismissClipboard: () => void;
-  addUrl: (url: string, filename?: string, hash?: string) => Promise<void>;
-  addTorrent: (input: string, onlyFiles?: number[]) => Promise<void>;
-  pause: (id: string) => Promise<void>;
-  resume: (id: string) => Promise<void>;
-  retry: (id: string) => Promise<void>;
-  remove: (id: string, deleteFile: boolean) => Promise<void>;
-  grabMedia: (id: string, quality?: string) => Promise<void>;
   clearMedia: () => Promise<void>;
-  refreshMedia: () => Promise<void>;
   saveSettings: (s: Settings) => Promise<void>;
 }
+
+/** Window layout choices, remembered on this computer. */
+const saved = (() => {
+  try {
+    return JSON.parse(localStorage.getItem("layout") ?? "{}");
+  } catch {
+    return {};
+  }
+})();
+const remember = (patch: object) => {
+  Object.assign(saved, patch);
+  localStorage.setItem("layout", JSON.stringify(saved));
+};
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+let started = false;
 
 export const useStore = create<AppState>((set, get) => ({
   downloads: [],
   media: [],
   settings: null,
+  helpers: null,
   filter: "all",
   search: "",
-  selectedId: null,
-  connected: true,
+  sort: saved.sort ?? { key: "added", desc: true },
+  selected: [],
+  details: saved.details ?? true,
+  detailsTab: "progress",
+  speeds: {},
   ready: false,
+  settingsTab: "general",
   clipboard: null,
   adding: null,
+  video: null,
+  removing: null,
+  toast: null,
 
   async init() {
+    // React's strict mode mounts twice in development.
+    if (started) return;
+    started = true;
+    const refreshHelpers = () => api.getHelpers().then((helpers) => set({ helpers }));
+
+    // Listen first, so nothing falls between the snapshot and the updates.
+    api.onDownloadUpdated((item) =>
+      set((s) => {
+        const i = s.downloads.findIndex((d) => d.id === item.id);
+        const downloads = s.downloads.slice();
+        if (i === -1) downloads.unshift(item);
+        else downloads[i] = item;
+        if (item.state !== "downloading") return { downloads };
+        const history = [...(s.speeds[item.id] ?? []), item.speed].slice(-HISTORY);
+        return { downloads, speeds: { ...s.speeds, [item.id]: history } };
+      })
+    );
+    api.onDownloadRemoved((id) =>
+      set((s) => {
+        const { [id]: _, ...speeds } = s.speeds;
+        return {
+          speeds,
+          downloads: s.downloads.filter((d) => d.id !== id),
+          selected: s.selected.filter((x) => x !== id),
+        };
+      })
+    );
+    api.onMediaChanged(() => api.getMedia().then((media) => set({ media })));
+    api.onSettingsChanged((settings) => set({ settings }));
+    api.onClipboardLinks((clipboard) => set({ clipboard }));
+    api.onHelpersChanged(refreshHelpers);
+    api.onFilesDropped(async (paths) => {
+      for (const p of paths) {
+        try {
+          const n = await api.importFile(p);
+          get().notify(`Added ${n} download${n === 1 ? "" : "s"}`);
+        } catch (e) {
+          get().notify(e);
+        }
+      }
+    });
+
     const [downloads, media, settings] = await Promise.all([
       api.getDownloads(),
       api.getMedia(),
       api.getSettings(),
     ]);
     set({ downloads, media, settings, ready: true });
-
-    // Live updates from the engine.
-    api.onDownloadUpdated((item) => {
-      set((state) => {
-        const idx = state.downloads.findIndex((d) => d.id === item.id);
-        if (idx === -1) return { downloads: [item, ...state.downloads] };
-        const next = state.downloads.slice();
-        next[idx] = item;
-        return { downloads: next };
-      });
-    });
-    api.onDownloadRemoved((id) => {
-      set((state) => ({
-        downloads: state.downloads.filter((d) => d.id !== id),
-        selectedId: state.selectedId === id ? null : state.selectedId,
-      }));
-    });
-    api.onMediaChanged(() => {
-      get().refreshMedia();
-    });
-    api.onSettingsChanged((settings) => set({ settings }));
-    api.onClipboardLinks((clipboard) => set({ clipboard }));
+    refreshHelpers();
   },
 
-  setFilter: (filter) => set({ filter }),
+  setFilter: (filter) => set({ filter, selected: [] }),
+  openSettings: (settingsTab = "general") => set({ filter: "settings", settingsTab, selected: [] }),
   setSearch: (search) => set({ search }),
-  select: (selectedId) => set({ selectedId }),
+  sortBy(key) {
+    const { sort } = get();
+    // Names read best from A; everything else from the largest.
+    const next = sort.key === key ? { key, desc: !sort.desc } : { key, desc: key !== "name" };
+    remember({ sort: next });
+    set({ sort: next });
+  },
+  select: (selected) => set({ selected }),
+  toggleDetails() {
+    remember({ details: !get().details });
+    set({ details: !get().details });
+  },
+  showDetails(detailsTab) {
+    remember({ details: true });
+    set({ details: true, detailsTab });
+  },
 
   openAdd: (text = "") => set({ adding: text, clipboard: null }),
   closeAdd: () => set({ adding: null }),
+  openVideo: (video) => set({ video }),
+  askRemove: (removing) => set({ removing: removing?.length ? removing : null }),
+  notify(message) {
+    const toast = String((message as Error)?.message || message);
+    set({ toast });
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => set({ toast: null }), 6000);
+  },
   dismissClipboard: () => set({ clipboard: null }),
 
-  async addUrl(url, filename, hash) {
-    await api.addUrl(url, filename, hash);
-  },
-  async addTorrent(input, onlyFiles) {
-    await api.addTorrent(input, onlyFiles);
-  },
-  async pause(id) {
-    await api.pause(id);
-  },
-  async resume(id) {
-    await api.resume(id);
-  },
-  async retry(id) {
-    await api.retry(id);
-  },
-  async remove(id, deleteFile) {
-    await api.remove(id, deleteFile);
-    set((state) => ({
-      downloads: state.downloads.filter((d) => d.id !== id),
-    }));
-  },
-  async grabMedia(id, quality) {
-    await api.grabMedia(id, quality);
-  },
   async clearMedia() {
     await api.clearMedia();
     set({ media: [] });
-  },
-  async refreshMedia() {
-    const media = await api.getMedia();
-    set({ media });
   },
   async saveSettings(s) {
     const before = get().settings;

@@ -13,7 +13,7 @@ use crate::limit::{Control, Limiter, Signal};
 use crate::models::*;
 use crate::util;
 use crate::ytdlp;
-use crate::{extract, ftp, hash, sched, torrent};
+use crate::{extract, ftp, hash, helpers, sched, torrent};
 
 const PART_SUFFIX: &str = ".xdmdownload";
 
@@ -23,6 +23,8 @@ pub enum EngineEvent {
     DownloadUpdated(DownloadItem),
     DownloadRemoved(String),
     MediaChanged,
+    /// A helper program was installed or updated.
+    HelpersChanged,
     /// The last running download ended and nothing is queued.
     QueueFinished,
 }
@@ -42,6 +44,7 @@ pub struct AddRequest {
     pub source: Option<DownloadSource>,
     /// yt-dlp quality key.
     pub quality: Option<String>,
+    pub video: VideoOptions,
     /// Save here, bypassing folder rules.
     pub dir: Option<String>,
     /// Expected checksum, in any form [`hash::parse`] accepts.
@@ -57,6 +60,7 @@ pub struct AddRequest {
 struct Running {
     control: Arc<Control>,
     progress: Arc<Progress>,
+    limiter: Arc<Limiter>,
     /// True for downloads that report their own progress (yt-dlp, torrents)
     /// and must be skipped by the built-in speed ticker.
     external: bool,
@@ -303,7 +307,11 @@ impl Manager {
         let mut item = DownloadItem {
             id: uuid::Uuid::new_v4().to_string(),
             source,
-            quality: req.quality,
+            quality: match source {
+                DownloadSource::Ytdlp => req.quality.or_else(|| Some(settings.video_quality.clone())),
+                _ => req.quality,
+            },
+            video: req.video,
             headers: req.headers,
             cookie: req.cookie.filter(|c| !c.is_empty()),
             referrer: req.referrer,
@@ -324,7 +332,7 @@ impl Manager {
         };
         // Give yt-dlp downloads the extension that matches the chosen format.
         if source == DownloadSource::Ytdlp {
-            name = media_name(&name, item.quality.as_deref());
+            name = media_name(&name, &item);
         }
         item.url = url;
         let dir = req
@@ -565,10 +573,108 @@ impl Manager {
                 }
                 // Until it completes, a file at the final path isn't ours.
                 if delete_file && item.state == DownloadState::Completed {
-                    std::fs::remove_file(&path).ok();
+                    self.delete_finished(&path);
                 }
             }
         }
+    }
+
+    fn delete_finished(&self, path: &Path) {
+        if self.settings().use_trash {
+            #[allow(unused_mut)]
+            let mut t = trash::TrashContext::new();
+            // The default asks Finder to do it, which needs a permission.
+            #[cfg(target_os = "macos")]
+            {
+                use trash::macos::{DeleteMethod, TrashContextExtMacos};
+                t.set_delete_method(DeleteMethod::NsFileManager);
+            }
+            // Never fall back to deleting for good: that isn't what was asked.
+            if let Err(e) = t.delete(path) {
+                tracing::warn!("couldn't move {} to the Trash: {e}", path.display());
+            }
+        } else {
+            std::fs::remove_file(path).ok();
+        }
+    }
+
+    /// Limit one download's speed in bytes/sec (0 = no limit).
+    pub fn set_speed_limit(&self, id: &str, rate: u64) {
+        self.edit(id, |i| i.speed_limit = rate);
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let video = inner.items.get(id).is_some_and(|i| i.source == DownloadSource::Ytdlp);
+            if let Some(r) = inner.running.get_mut(id) {
+                r.limiter.set_rate(rate);
+                if video {
+                    // yt-dlp takes its limit at the start; it continues where
+                    // it left off.
+                    r.resume_after = true;
+                    r.control.set(Signal::Pause);
+                }
+            }
+        }
+        self.persist();
+    }
+
+    // ---- videos ----------------------------------------------------------
+
+    /// What a video page offers: qualities, subtitles, or a playlist's videos.
+    pub async fn lookup_video(
+        &self,
+        url: &str,
+        cookie: Option<String>,
+    ) -> Result<ytdlp::VideoInfo, String> {
+        let url = url.trim();
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return Err("That isn't a web address".into());
+        }
+        let s = self.settings();
+        let opts = ytdlp::Options {
+            proxy: s.proxy.clone(),
+            cookies_browser: s.cookies_browser.clone(),
+            cookie,
+            ..Default::default()
+        };
+        let first = ytdlp::lookup(url, &opts).await;
+        match &first {
+            Err(e) if self.refresh_ytdlp_after(e).await => ytdlp::lookup(url, &opts).await,
+            _ => first,
+        }
+    }
+
+    /// Unpack the helpers shipped with the app, then keep yt-dlp current.
+    pub fn spawn_helpers(&self) {
+        let mgr = self.clone();
+        self.rt.spawn(async move {
+            helpers::install_bundled(|| mgr.emit(EngineEvent::HelpersChanged)).await;
+            mgr.emit(EngineEvent::HelpersChanged);
+            loop {
+                if mgr.settings().auto_update_helpers && helpers::check_due() {
+                    if let Err(e) = mgr.update_helpers().await {
+                        tracing::info!("yt-dlp update check: {e}");
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+            }
+        });
+    }
+
+    /// Update yt-dlp now. Returns the new version, if there was one.
+    pub async fn update_helpers(&self) -> Result<Option<String>, String> {
+        let r = helpers::update_ytdlp(&self.client()).await;
+        if let Ok(Some(_)) = r {
+            self.emit(EngineEvent::HelpersChanged);
+        }
+        r
+    }
+
+    /// After an error that suggests yt-dlp is out of date: was a newer one
+    /// found, so that trying again makes sense?
+    async fn refresh_ytdlp_after(&self, error: &str) -> bool {
+        self.settings().auto_update_helpers
+            && ytdlp::looks_outdated(error)
+            && matches!(self.update_helpers().await, Ok(Some(_)))
     }
 
     // ---- torrents --------------------------------------------------------
@@ -645,7 +751,31 @@ impl Manager {
         self.emit(EngineEvent::MediaChanged);
     }
 
-    pub fn grab_media(&self, vid: &str, quality: Option<String>) {
+    /// Queue a video page under its title.
+    pub fn add_video(
+        &self,
+        url: String,
+        title: &str,
+        quality: Option<String>,
+        video: VideoOptions,
+        cookie: Option<String>,
+        dir: Option<String>,
+    ) -> String {
+        let name = util::sanitize_filename(title);
+        self.add_request(AddRequest {
+            url,
+            // The extension is swapped for the chosen format's.
+            filename: Some(format!("{name}.mp4")),
+            source: Some(DownloadSource::Ytdlp),
+            quality,
+            video,
+            cookie,
+            dir,
+            ..Default::default()
+        })
+    }
+
+    pub fn grab_media(&self, vid: &str, quality: Option<String>, video: VideoOptions) {
         let media = {
             let inner = self.inner.lock().unwrap();
             inner.media.iter().find(|m| m.id == vid).cloned()
@@ -659,6 +789,7 @@ impl Manager {
                 referrer: m.page_url,
                 source: Some(m.source),
                 quality,
+                video,
                 ..Default::default()
             });
         }
@@ -750,17 +881,20 @@ impl Manager {
     fn start(&self, id: String) {
         let control: Arc<Control> = Default::default();
         let progress: Arc<Progress> = Default::default();
+        let limiter: Arc<Limiter> = Default::default();
         let source = {
             let mut inner = self.inner.lock().unwrap();
             let Some(item) = inner.items.get_mut(&id) else { return };
             item.state = DownloadState::Connecting;
             item.speed = 0;
             let source = item.source;
+            limiter.set_rate(item.speed_limit);
             inner.running.insert(
                 id.clone(),
                 Running {
                     control: control.clone(),
                     progress: progress.clone(),
+                    limiter: limiter.clone(),
                     external: source != DownloadSource::Http,
                     resume_after: false,
                 },
@@ -774,7 +908,7 @@ impl Manager {
             let outcome = match source {
                 DownloadSource::Ytdlp => mgr.drive_ytdlp(&id, &control).await,
                 DownloadSource::Torrent => mgr.drive_torrent(&id, &control).await,
-                DownloadSource::Http => mgr.drive_http(&id, &control, &progress).await,
+                DownloadSource::Http => mgr.drive_http(&id, &control, &progress, &limiter).await,
             };
             mgr.settle(&id, outcome, &progress);
         });
@@ -856,10 +990,11 @@ impl Manager {
         id: &str,
         control: &Arc<Control>,
         progress: &Arc<Progress>,
+        own_limiter: &Arc<Limiter>,
     ) -> RunOutcome {
         let mut tried = 0;
         loop {
-            let out = self.transfer(id, control, progress).await;
+            let out = self.transfer(id, control, progress, own_limiter).await;
             let RunOutcome::Failed(e) = &out else { return out };
             // Move on to the next mirror; the failed URL goes to the back.
             let next = self.edit(id, |i| {
@@ -889,6 +1024,7 @@ impl Manager {
         id: &str,
         control: &Arc<Control>,
         progress: &Arc<Progress>,
+        own_limiter: &Arc<Limiter>,
     ) -> RunOutcome {
         let mut restarts = 0;
         let mut single = false;
@@ -960,6 +1096,7 @@ impl Manager {
                 progress: progress.clone(),
                 control: control.clone(),
                 limiter: self.limiter.clone(),
+                own_limiter: own_limiter.clone(),
             });
             let out = if is_ftp { ftp::run(job).await } else { download::run(job).await };
             match out {
@@ -1069,7 +1206,7 @@ impl Manager {
             if grab::detect_source(&item.url, Some(&mime)) == DownloadSource::Ytdlp {
                 // A streaming manifest hiding behind an ordinary link.
                 item.source = DownloadSource::Ytdlp;
-                name = media_name(&name, item.quality.as_deref());
+                name = media_name(&name, &item);
             } else if mime.starts_with("text/html") && p.filename.is_none() {
                 let kind = DownloadKind::from_filename(&name);
                 if !matches!(kind, DownloadKind::File | DownloadKind::Other | DownloadKind::Document) {
@@ -1238,6 +1375,40 @@ impl Manager {
 
     /// Driver for yt-dlp-backed downloads (YouTube and other streaming sites).
     async fn drive_ytdlp(&self, id: &str, control: &Arc<Control>) -> RunOutcome {
+        if !helpers::is_ready() {
+            self.edit(id, |i| i.note = Some("Setting up the video tools (first launch only)…".into()));
+            self.emit_item(id);
+            tokio::select! {
+                _ = helpers::ready() => {}
+                s = control.stopped() => return s.into(),
+            }
+            self.edit(id, |i| i.note = None);
+            self.emit_item(id);
+        }
+        let (mut failures, mut updated) = (0, false);
+        loop {
+            let outcome = self.run_ytdlp(id, control).await;
+            let RunOutcome::Failed(e) = &outcome else { return outcome };
+            if !updated && self.refresh_ytdlp_after(e).await {
+                updated = true;
+                continue;
+            }
+            let s = self.settings();
+            if failures >= s.max_retries || !ytdlp::is_transient(e) {
+                return outcome;
+            }
+            let wait = Duration::from_secs((s.retry_delay_secs << failures.min(5)).min(60));
+            failures += 1;
+            self.edit(id, |i| i.note = Some(format!("Connection lost, trying again in {} s", wait.as_secs())));
+            self.emit_item(id);
+            if let Some(s) = control.sleep(wait).await {
+                return s.into();
+            }
+            self.edit(id, |i| i.note = None);
+        }
+    }
+
+    async fn run_ytdlp(&self, id: &str, control: &Arc<Control>) -> RunOutcome {
         self.edit(id, |it| {
             it.state = DownloadState::Connecting;
             it.resumable = true;
@@ -1255,13 +1426,19 @@ impl Manager {
         };
         let opts = ytdlp::Options {
             concurrency: s.max_connections,
-            limit: self.limiter.rate(),
+            limit: match (self.limiter.rate(), item.speed_limit) {
+                (0, own) => own,
+                (all, 0) => all,
+                (all, own) => all.min(own),
+            },
             referrer: item.referrer.clone().or_else(|| header("referer")),
             user_agent: header("user-agent"),
             cookie: item.cookie.clone().or_else(|| header("cookie")),
             proxy: s.proxy.clone(),
             overwrite: s.if_exists == IfExists::Overwrite,
             retries: s.max_retries,
+            cookies_browser: s.cookies_browser.clone(),
+            video: item.video.clone(),
         };
         let mgr = self.clone();
         let id_cb = id.to_string();
@@ -1744,12 +1921,12 @@ fn place(inner: &Inner, avoid_existing: bool, item: &mut DownloadItem, dir: &Pat
 }
 
 /// Swap a media extension for the one the chosen yt-dlp format produces.
-fn media_name(name: &str, quality: Option<&str>) -> String {
+fn media_name(name: &str, item: &DownloadItem) -> String {
     const MEDIA: &[&str] =
-        &[".mp4", ".m4a", ".mp3", ".webm", ".mkv", ".mov", ".m3u8", ".mpd", ".html"];
+        &[".mp4", ".m4a", ".mp3", ".webm", ".mkv", ".opus", ".flac", ".mov", ".m3u8", ".mpd", ".html"];
     let (stem, ext) = util::split_ext(name);
     let stem = if MEDIA.contains(&ext.to_ascii_lowercase().as_str()) { stem } else { name };
-    format!("{stem}.{}", ytdlp::output_ext(quality.unwrap_or("best")))
+    format!("{stem}.{}", ytdlp::output_ext(item.quality.as_deref().unwrap_or("best"), &item.video.container))
 }
 
 /// Read a JSON state file, falling back to its backup if it's damaged.
@@ -1864,7 +2041,7 @@ mod tests {
         mgr.set_settings(s).unwrap();
 
         mgr.add_detected_media(media_ytdlp("v1"));
-        mgr.grab_media("v1", Some("mp3".into()));
+        mgr.grab_media("v1", Some("mp3".into()), Default::default());
 
         let it = mgr
             .list()
@@ -1911,7 +2088,7 @@ mod tests {
         mgr.set_settings(s).unwrap();
 
         mgr.add_detected_media(media_ytdlp("v2"));
-        mgr.grab_media("v2", Some("720".into()));
+        mgr.grab_media("v2", Some("720".into()), Default::default());
 
         let it = mgr
             .list()

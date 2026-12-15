@@ -8,6 +8,7 @@
 //! * [`manager`] — [`Manager`], which owns downloads, schedules them and
 //!   persists state, and produces the browser-extension sync payload.
 //! * [`grab`] — finds and checks links in text, web pages and metalinks.
+//! * [`helpers`] — the app's own yt-dlp, ffmpeg and Deno.
 //! * [`extract`], [`hash`], [`sched`], [`limit`], [`ftp`] — what they say.
 
 pub mod download;
@@ -15,6 +16,7 @@ pub mod extract;
 pub mod ftp;
 pub mod grab;
 pub mod hash;
+pub mod helpers;
 pub mod limit;
 pub mod manager;
 pub mod models;
@@ -27,6 +29,7 @@ pub mod ytdlp;
 pub use manager::{AddRequest, EngineEvent, EventSink, Manager};
 pub use models::{
     DownloadItem, DownloadKind, DownloadSource, DownloadState, MediaItem, Segment, Settings,
+    VideoOptions,
 };
 
 /// Resolve the per-user data directory for XDM Next (creates it on demand).

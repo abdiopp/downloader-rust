@@ -1,8 +1,8 @@
-//! Locating external command-line tools (`yt-dlp`, `ffmpeg`).
+//! Locating external command-line tools.
 //!
 //! A GUI app launched from Finder/Explorer inherits a minimal `PATH`, so we
-//! search, in order: a bundled binaries directory (`XDM_BIN_DIR`, set by the
-//! app to the resource dir), the process `PATH`, then well-known install dirs.
+//! search, in order: the app's own [`helpers`](crate::helpers), the process
+//! `PATH`, then well-known install dirs.
 
 use std::path::{Path, PathBuf};
 
@@ -29,33 +29,16 @@ fn candidate(dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// Locate an executable by name, or `None` if it can't be found.
 ///
-/// A *system-installed* tool is preferred over the bundled copy: the vendored
-/// `yt-dlp` is a PyInstaller one-file binary that unpacks (and is Gatekeeper-
-/// scanned) on every launch — up to ~30s as a loose dev binary — whereas a
-/// Homebrew/pip install starts in ~0.2s. The bundle remains the fallback for
-/// users who don't have the tool installed (fast inside a notarized `.app`).
+/// The app's own copy comes first: it is known to work and is kept up to
+/// date. A system-installed one fills in where the app has none.
 pub fn find_tool(name: &str) -> Option<PathBuf> {
-    // 1. Anything on PATH.
-    if let Ok(path) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path) {
-            if let Some(p) = candidate(&dir, name) {
-                return Some(p);
-            }
-        }
+    if let Some((_, p)) = crate::helpers::own_copy(name) {
+        return Some(p);
     }
-    // 2. Common install locations (Homebrew, /usr/local, …).
-    for dir in COMMON_DIRS {
-        if let Some(p) = candidate(Path::new(dir), name) {
-            return Some(p);
-        }
-    }
-    // 3. Bundled binaries directory shipped with the app (fallback).
-    if let Ok(dir) = std::env::var("XDM_BIN_DIR") {
-        if let Some(p) = candidate(Path::new(&dir), name) {
-            return Some(p);
-        }
-    }
-    None
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .chain(COMMON_DIRS.iter().map(PathBuf::from))
+        .find_map(|dir| candidate(&dir, name))
 }
 
 /// The directory containing `ffmpeg`, for `yt-dlp --ffmpeg-location`.

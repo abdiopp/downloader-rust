@@ -12,7 +12,7 @@ XDM Next is a ground-up, modern rebuild of Xtreme Download Manager:
 - **Tauri v2 desktop app** — tiny native binaries for macOS & Windows, a clean React + Tailwind UI.
 - **Local browser bridge** — an `axum` HTTP server on `127.0.0.1:8597` that the extension talks to (protocol-compatible with the classic XDM extension).
 - **Manifest V3 Chrome extension** — captures downloads, sniffs streaming media (HLS/DASH/mp4), and hands them to the app.
-- **YouTube & 1000+ streaming sites** — resolved with a bundled **yt-dlp** and muxed to MP4 with **ffmpeg**. On a video page the extension surfaces the real video (title + best quality), not the page's junk media.
+- **YouTube & 1000+ streaming sites** — read with **yt-dlp** and joined with **ffmpeg**, both included in the installer. On a video page the extension surfaces the real video (title + best quality), not the page's junk media.
 
 ## Repository layout
 
@@ -47,15 +47,12 @@ xdm-next/
 Requirements: **Rust** (stable), **Node 18+**, and the platform WebView (built-in on macOS/Windows).
 
 ```bash
-./scripts/fetch-ytdlp.sh   # vendor the yt-dlp binary (once) for YouTube support
 cd desktop
 npm install
 npm run tauri dev          # launches the app with hot-reloading UI
 ```
 
-> `ffmpeg` must be on your system (`brew install ffmpeg`) for video muxing.
->
-> **yt-dlp:** for the fastest experience install it natively (`brew install yt-dlp` / `pipx install yt-dlp`) — the engine prefers a system copy because it starts in ~0.2s. The vendored PyInstaller binary in `desktop/src-tauri/binaries/` (from the fetch script) is a fallback: it's self-contained and fast **inside a notarized `.app`**, but as a loose dev binary macOS re-scans it on every launch (~30s startup), which is why a native install is preferred during development.
+The first run downloads the helper programs (yt-dlp, ffmpeg, Deno; about 100 MB) pinned in `scripts/helpers.json` and checks their SHA-256.
 
 Useful scripts:
 
@@ -64,7 +61,8 @@ Useful scripts:
 | `npm run dev` | Vite UI only (opens in a browser with a *simulated* engine — great for design work) |
 | `npm run build` | Type-check + bundle the UI |
 | `npm run tauri dev` | Full desktop app (Rust + UI) |
-| `npm run tauri build` | Produce installers: `.dmg`/`.app` (macOS), `.msi`/`.exe` (Windows) |
+| `npm run tauri build` | Make the installer: one `.dmg` on macOS, one `setup.exe` on Windows |
+| `npm run helpers` | Fetch the helper programs (runs by itself before `dev` and `build`) |
 | `npm run icons` | Regenerate the icon set from `../assets/logo.png` |
 | `cargo test -p xdm-engine` | Run engine unit tests |
 
@@ -73,8 +71,8 @@ Useful scripts:
 ## Installing the browser extension
 
 1. Start the desktop app (it opens the bridge on `127.0.0.1:8597`).
-2. Go to `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the `extension/` folder.
-3. Browse normally — downloads of known file types and detected videos are handed to XDM Next. Click the toolbar icon to see detected media and toggle monitoring.
+2. Go to `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the folder that **Settings → Browser → Show the extension folder** shows (or `extension/` in this repository).
+3. Browse normally — downloads of known file types and detected videos are handed to XDM Next. Point at a video for its *Download video* button; click the toolbar icon to see detected media and turn either off.
 
 Works in Chrome, Edge, Brave, Vivaldi, Opera and other Chromium browsers.
 
@@ -91,8 +89,8 @@ Works in Chrome, Edge, Brave, Vivaldi, Opera and other Chromium browsers.
 | Area | What's there |
 | --- | --- |
 | **Link grabber** | Paste any text: links are found, checked for name and size, and listed. Expands `file[01-20].zip`, reads metalinks, and finds the files linked from a web page. |
-| **Queue** | Priorities, *Start now*, per-site limit, pause/resume all. |
-| **Automation** | Weekly download and speed-limit windows, watch folder (`.torrent`, `.metalink`/`.meta4`, `.txt`), clipboard watching (macOS), sleep or quit when finished. |
+| **Queue** | Priorities, *Start now*, per-site limit, a speed limit per download, pause/resume all. |
+| **Automation** | Weekly download and speed-limit windows, watch folder (`.torrent`, `.metalink`/`.meta4`, `.txt`), clipboard watching (macOS), sleep, shut down or quit when finished. |
 | **Files** | Folder rules by site and name, category folders, keep/replace/skip existing files, disk-space check. |
 | **Archives** | Automatic extraction with a password list. Uses 7-Zip if installed, otherwise the system's `bsdtar`; multi-part archives need 7-Zip. |
 | **Network** | HTTP(S), FTP with resume, HTTP/SOCKS5 proxy, live global speed limit. |
@@ -101,9 +99,19 @@ The bridge only answers browser extensions and local programs; requests from web
 
 The engine's behaviour is tested against a deliberately broken server: `cargo test -p xdm-engine`.
 
-### Streaming sites (yt-dlp)
+### Videos
 
-When the extension reports a watched video page (e.g. `youtube.com/watch?v=…`), the app adds a **yt-dlp** entry to *Detected Media*. Grabbing it runs the bundled `yt-dlp` with your `ffmpeg`, selecting a broadly-compatible H.264/AAC MP4 (falling back to best available) and muxing audio+video into a single file. Progress is parsed live from yt-dlp. This is how full-quality YouTube downloads work reliably — generic media sniffing can't, because YouTube serves ciphered, chunked, separate audio/video streams.
+*Add video* (or the button the extension puts on videos) looks a page up with yt-dlp and lists what it really offers: resolutions with sizes, sound only (MP3, M4A, Opus, FLAC), subtitles, and the videos of a playlist.
+
+**Helpers.** The installer carries yt-dlp, ffmpeg and Deno (which yt-dlp needs for YouTube) as their projects' own archives. On first launch the app checks and unpacks them into `helpers/` in its data folder; no system install is needed or preferred. yt-dlp is checked for updates daily, and at once when a video fails in a way that suggests it is out of date. New versions are verified against the release's SHA-256 list and tried out before they are used.
+
+**Signing in.** Sites sometimes show a video only to signed-in visitors, and YouTube may ask to "confirm you're not a bot". Choose your browser under **Settings → Videos**, or start from the extension, which passes that site's cookies to the app.
+
+## Installers
+
+`npm run tauri build` makes the installer for the system it runs on. `.github/workflows/release.yml` makes all of them: run it by hand, or push a `v*` tag for a draft release.
+
+They aren't signed with a paid certificate yet. On a Mac, open the app once, then allow it under **System Settings → Privacy & Security → Open Anyway**; on Windows, click **More info → Run anyway**. Set Tauri's signing variables (`APPLE_CERTIFICATE`, `APPLE_ID`, …) to get rid of that.
 
 ## Status
 

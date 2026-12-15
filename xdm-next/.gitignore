@@ -6,7 +6,8 @@ desktop/target/
 desktop/node_modules/
 desktop/dist/
 
-# Bundled external binaries (fetch with scripts/fetch-ytdlp.sh)
+# Helper programs shipped in the installer (fetched by scripts/fetch-helpers.mjs)
+desktop/src-tauri/helpers/
 desktop/src-tauri/binaries/
 
 # Tauri generated

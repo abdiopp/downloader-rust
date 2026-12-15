@@ -5,9 +5,12 @@
 import type {
   DownloadItem,
   GrabbedLink,
+  HelpersInfo,
   MediaItem,
   Settings,
   TorrentInfo,
+  VideoInfo,
+  VideoOptions,
 } from "../types";
 
 export const IS_TAURI =
@@ -37,7 +40,22 @@ export interface Backend {
   resumeAll(): Promise<void>;
   clearCompleted(): Promise<void>;
   remove(id: string, deleteFile: boolean): Promise<void>;
-  grabMedia(id: string, quality?: string): Promise<void>;
+  grabMedia(id: string, quality?: string, options?: VideoOptions): Promise<void>;
+  lookupVideo(url: string): Promise<VideoInfo>;
+  addVideos(
+    videos: { url: string; title: string }[],
+    quality: string,
+    options: VideoOptions,
+    folder?: string
+  ): Promise<void>;
+  /** Limit one download, in bytes/sec (0 = no limit). */
+  setLimit(id: string, rate: number): Promise<void>;
+  getHelpers(): Promise<HelpersInfo>;
+  /** Returns the new version, or null if yt-dlp was up to date. */
+  updateHelpers(): Promise<string | null>;
+  /** Put the browser extension in a lasting folder and show it. */
+  showExtension(): Promise<string>;
+  setWindowTheme(theme: "light" | "dark" | null): Promise<void>;
   clearMedia(): Promise<void>;
   getSettings(): Promise<Settings>;
   setSettings(s: Settings): Promise<void>;
@@ -50,6 +68,9 @@ export interface Backend {
   onMediaChanged(cb: () => void): Unlisten;
   onSettingsChanged(cb: (s: Settings) => void): Unlisten;
   onClipboardLinks(cb: (text: string) => void): Unlisten;
+  onHelpersChanged(cb: () => void): Unlisten;
+  /** Files dropped on the window. */
+  onFilesDropped(cb: (paths: string[]) => void): Unlisten;
 }
 
 // ---------------------------------------------------------------------------
@@ -108,7 +129,18 @@ function createTauriBackend(): Backend {
     clearCompleted: () => invoke("clear_completed"),
     remove: (id, deleteFile) =>
       invoke("remove_download", { id, deleteFile }),
-    grabMedia: (id, quality) => invoke("grab_media", { id, quality }),
+    grabMedia: (id, quality, options) => invoke("grab_media", { id, quality, options }),
+    lookupVideo: (url) => invoke("lookup_video", { url }),
+    addVideos: (videos, quality, options, folder) =>
+      invoke("add_videos", { videos, quality, options, folder }),
+    setLimit: (id, rate) => invoke("set_download_limit", { id, rate }),
+    getHelpers: () => invoke("get_helpers"),
+    updateHelpers: () => invoke("update_helpers"),
+    showExtension: () => invoke("show_extension"),
+    async setWindowTheme(theme) {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      await getCurrentWindow().setTheme(theme);
+    },
     clearMedia: () => invoke("clear_media"),
     getSettings: () => invoke("get_settings"),
     setSettings: (settings) => invoke("set_settings", { settings }),
@@ -134,6 +166,8 @@ function createTauriBackend(): Backend {
     onMediaChanged: (cb) => subscribe("media-changed", () => cb()),
     onSettingsChanged: (cb) => subscribe("settings-changed", cb),
     onClipboardLinks: (cb) => subscribe("clipboard-links", cb),
+    onHelpersChanged: (cb) => subscribe("helpers-changed", () => cb()),
+    onFilesDropped: (cb) => subscribe("tauri://drag-drop", (p) => cb(p.paths ?? [])),
   };
 }
 
@@ -289,7 +323,11 @@ function createMockBackend(): Backend {
     speed_limit: 0,
     bridge_enabled: true,
     monitoring_enabled: true,
-    theme: "dark",
+    theme: "system",
+    use_trash: true,
+    video_quality: "best",
+    cookies_browser: "",
+    auto_update_helpers: true,
     torrent_port: 6881,
     torrent_enable_dht: true,
     torrent_enable_upnp: true,
@@ -544,6 +582,80 @@ function createMockBackend(): Backend {
         emit(d);
       }, 1200);
     },
+    async lookupVideo(url) {
+      await new Promise((r) => setTimeout(r, 900));
+      const base = { url, duration: 634, live: false, has_audio: true, thumbnail: null };
+      if (/playlist/.test(url))
+        return {
+          ...base,
+          title: "Rust in practice",
+          uploader: "Example Channel",
+          qualities: [],
+          subtitles: [],
+          playlist: true,
+          entries: Array.from({ length: 9 }, (_, i) => ({
+            url: `${url}&v=${i}`,
+            title: `Part ${i + 1}: ownership, borrowing and other everyday tools`,
+            duration: 300 + i * 47,
+          })),
+        };
+      if (/private/.test(url)) throw "This video is private";
+      return {
+        ...base,
+        title: "Big Buck Bunny, the whole film restored in 60 frames a second",
+        uploader: "Blender",
+        qualities: [
+          { height: 2160, fps: 60, size: 1_130_000_000 },
+          { height: 1440, fps: 60, size: 560_000_000 },
+          { height: 1080, fps: 60, size: 260_000_000 },
+          { height: 720, fps: 60, size: 140_000_000 },
+          { height: 480, fps: 30, size: 62_000_000 },
+          { height: 360, fps: 30, size: 0 },
+        ],
+        subtitles: [
+          { code: "en", name: "English", auto: false },
+          { code: "fr", name: "French", auto: false },
+          { code: "de-orig", name: "German (Original)", auto: true },
+        ],
+        playlist: false,
+        entries: [],
+      };
+    },
+    async addVideos(videos) {
+      for (const v of videos) {
+        const id = await backend.addUrl(v.url, `${v.title}.mp4`);
+        const d = find(id)!;
+        d.kind = "video";
+        d.source = "ytdlp";
+        emit(d);
+      }
+    },
+    async setLimit(id, rate) {
+      const d = find(id);
+      if (d) {
+        d.speed_limit = rate;
+        if (rate && d.state === "downloading") d.speed = Math.min(d.speed, rate);
+        emit(d);
+      }
+    },
+    async getHelpers() {
+      return {
+        ready: true,
+        helpers: [
+          { name: "yt-dlp", origin: "own", version: "2026.12.12" },
+          { name: "ffmpeg", origin: "own", version: "9.1" },
+          { name: "deno", origin: "own", version: "2.9.9" },
+        ],
+      };
+    },
+    async updateHelpers() {
+      await new Promise((r) => setTimeout(r, 800));
+      return null;
+    },
+    async showExtension() {
+      return "/Users/you/Library/Application Support/xdm-next/browser-extension";
+    },
+    async setWindowTheme() {},
     async clearMedia() {
       media.length = 0;
       mediaCbs.forEach((cb) => cb());
@@ -576,6 +688,8 @@ function createMockBackend(): Backend {
     },
     onSettingsChanged: () => () => {},
     onClipboardLinks: () => () => {},
+    onHelpersChanged: () => () => {},
+    onFilesDropped: () => () => {},
   };
   return backend;
 }

@@ -1,0 +1,61 @@
+# Builds the installers: one .dmg per Mac processor and one setup.exe.
+# Run it by hand to get them as artifacts, or push a tag like v0.2.0 to also
+# attach them to a draft release.
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin }
+          - { name: macos-x64, os: macos-latest, target: x86_64-apple-darwin }
+          - { name: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: xdm-next/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: xdm-next/desktop/package-lock.json
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+      - run: rustup default stable
+      - run: npm ci
+      - run: cargo test -p xdm-engine -p xdm-bridge
+      - run: npm run tauri build -- --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            xdm-next/desktop/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            xdm-next/desktop/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+          merge-multiple: true
+      # The file names contain spaces.
+      - run: find installers -type f -exec gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --generate-notes {} +
+        env:
+          GH_TOKEN: ${{ github.token }}
