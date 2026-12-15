@@ -11,13 +11,20 @@ interface AppState {
   selectedId: string | null;
   connected: boolean; // bridge/engine reachable
   ready: boolean;
+  /** Links seen on the clipboard, waiting for the user to act on them. */
+  clipboard: string | null;
+  /** Text the "New Download" dialog opens with; null while it's closed. */
+  adding: string | null;
 
   init: () => Promise<void>;
   setFilter: (f: FilterKey) => void;
   setSearch: (s: string) => void;
   select: (id: string | null) => void;
 
-  addUrl: (url: string, filename?: string) => Promise<void>;
+  openAdd: (text?: string) => void;
+  closeAdd: () => void;
+  dismissClipboard: () => void;
+  addUrl: (url: string, filename?: string, hash?: string) => Promise<void>;
   addTorrent: (input: string, onlyFiles?: number[]) => Promise<void>;
   pause: (id: string) => Promise<void>;
   resume: (id: string) => Promise<void>;
@@ -38,6 +45,8 @@ export const useStore = create<AppState>((set, get) => ({
   selectedId: null,
   connected: true,
   ready: false,
+  clipboard: null,
+  adding: null,
 
   async init() {
     const [downloads, media, settings] = await Promise.all([
@@ -66,14 +75,20 @@ export const useStore = create<AppState>((set, get) => ({
     api.onMediaChanged(() => {
       get().refreshMedia();
     });
+    api.onSettingsChanged((settings) => set({ settings }));
+    api.onClipboardLinks((clipboard) => set({ clipboard }));
   },
 
   setFilter: (filter) => set({ filter }),
   setSearch: (search) => set({ search }),
   select: (selectedId) => set({ selectedId }),
 
-  async addUrl(url, filename) {
-    await api.addUrl(url, filename);
+  openAdd: (text = "") => set({ adding: text, clipboard: null }),
+  closeAdd: () => set({ adding: null }),
+  dismissClipboard: () => set({ clipboard: null }),
+
+  async addUrl(url, filename, hash) {
+    await api.addUrl(url, filename, hash);
   },
   async addTorrent(input, onlyFiles) {
     await api.addTorrent(input, onlyFiles);
@@ -105,7 +120,13 @@ export const useStore = create<AppState>((set, get) => ({
     set({ media });
   },
   async saveSettings(s) {
-    await api.setSettings(s);
+    const before = get().settings;
     set({ settings: s });
+    try {
+      await api.setSettings(s);
+    } catch (e) {
+      set({ settings: before });
+      throw e;
+    }
   },
 }));

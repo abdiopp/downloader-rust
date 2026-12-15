@@ -12,7 +12,10 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager as _, State, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
-use xdm_engine::{DownloadItem, EngineEvent, EventSink, Manager, MediaItem, Settings};
+use xdm_engine::{
+    grab::Link, models::OnFinish, AddRequest, DownloadItem, DownloadState, EngineEvent, EventSink,
+    Manager, MediaItem, Settings,
+};
 
 /// A long-lived multi-threaded tokio runtime for all engine work.
 static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -41,20 +44,44 @@ fn get_media(mgr: State<'_, Manager>) -> Vec<MediaItem> {
     mgr.media_list()
 }
 
+/// Add one direct link, with optional details.
 #[tauri::command]
-fn add_url(mgr: State<'_, Manager>, url: String, filename: Option<String>) -> String {
-    let url = url.trim().to_string();
-    // Magnet links and .torrent files go to the BitTorrent engine.
-    if xdm_engine::torrent::is_torrent_input(&url) {
-        return mgr.add_torrent(url, None);
+fn add_url(
+    mgr: State<'_, Manager>,
+    url: String,
+    filename: Option<String>,
+    hash: Option<String>,
+) -> Result<String, String> {
+    if hash.as_deref().is_some_and(|h| !h.trim().is_empty() && xdm_engine::hash::parse(h).is_none()) {
+        return Err("That checksum isn't a valid MD5, SHA-1, SHA-256, SHA-512 or CRC32".into());
     }
-    mgr.add(
-        url,
-        filename.filter(|s| !s.trim().is_empty()),
-        std::collections::HashMap::new(),
-        None,
-        None,
-    )
+    Ok(mgr.add_request(AddRequest { url, filename, hash, ..Default::default() }))
+}
+
+/// Find and check the links in pasted text, without downloading them.
+#[tauri::command]
+async fn grab_links(mgr: State<'_, Manager>, text: String) -> Result<Vec<Link>, String> {
+    Ok(mgr.grab_links(text).await)
+}
+
+/// Queue links chosen in the link grabber, optionally into a sub-folder.
+#[tauri::command]
+fn add_links(mgr: State<'_, Manager>, links: Vec<Link>, package: Option<String>) {
+    let dir = package.filter(|p| !p.trim().is_empty()).map(|p| {
+        std::path::Path::new(&mgr.settings().download_dir)
+            .join(xdm_engine::util::sanitize_filename(&p))
+            .to_string_lossy()
+            .to_string()
+    });
+    for l in links {
+        mgr.add_link(l, dir.clone());
+    }
+}
+
+/// Add everything in a .torrent, metalink or link-list file.
+#[tauri::command]
+fn import_file(mgr: State<'_, Manager>, path: String) -> Result<usize, String> {
+    mgr.import_file(std::path::Path::new(&path))
 }
 
 #[tauri::command]
@@ -87,6 +114,41 @@ fn retry_download(mgr: State<'_, Manager>, id: String) {
 }
 
 #[tauri::command]
+fn restart_download(mgr: State<'_, Manager>, id: String) {
+    mgr.restart(&id);
+}
+
+#[tauri::command]
+fn force_start(mgr: State<'_, Manager>, id: String) {
+    mgr.force_start(&id);
+}
+
+#[tauri::command]
+fn set_priority(mgr: State<'_, Manager>, id: String, priority: i8) {
+    mgr.set_priority(&id, priority);
+}
+
+#[tauri::command]
+fn set_url(mgr: State<'_, Manager>, id: String, url: String) -> Result<(), String> {
+    mgr.set_url(&id, &url)
+}
+
+#[tauri::command]
+fn pause_all(mgr: State<'_, Manager>) {
+    mgr.pause_all();
+}
+
+#[tauri::command]
+fn resume_all(mgr: State<'_, Manager>) {
+    mgr.resume_all();
+}
+
+#[tauri::command]
+fn clear_completed(mgr: State<'_, Manager>) {
+    mgr.clear_completed();
+}
+
+#[tauri::command]
 fn remove_download(mgr: State<'_, Manager>, id: String, delete_file: bool) {
     mgr.remove(&id, delete_file);
 }
@@ -107,8 +169,8 @@ fn get_settings(mgr: State<'_, Manager>) -> Settings {
 }
 
 #[tauri::command]
-fn set_settings(mgr: State<'_, Manager>, settings: Settings) {
-    mgr.set_settings(settings);
+fn set_settings(mgr: State<'_, Manager>, settings: Settings) -> Result<(), String> {
+    mgr.set_settings(settings)
 }
 
 #[tauri::command]
@@ -146,15 +208,16 @@ fn maybe_notify_started(
     if !item.state.is_active() {
         return;
     }
+    // insert() returns false if already present → we've already notified.
+    // Recorded even when muted: it also marks the download as seen running.
+    if !notified.lock().unwrap().insert(item.id.clone()) {
+        return;
+    }
     let enabled = app
         .try_state::<Manager>()
         .map(|m| m.settings().notify_on_download_start)
         .unwrap_or(false);
     if !enabled {
-        return;
-    }
-    // insert() returns false if already present → we've already notified.
-    if !notified.lock().unwrap().insert(item.id.clone()) {
         return;
     }
     let _ = app
@@ -163,6 +226,140 @@ fn maybe_notify_started(
         .title("Download started")
         .body(&item.filename)
         .show();
+}
+
+/// Announce a download that just finished or failed.
+fn maybe_notify_ended(app: &AppHandle, notified: &Arc<Mutex<HashSet<String>>>, item: &DownloadItem) {
+    if !item.state.is_terminal() {
+        return;
+    }
+    // Only for downloads seen running, and only once per run.
+    if !notified.lock().unwrap().remove(&item.id) {
+        return;
+    }
+    let enabled = app
+        .try_state::<Manager>()
+        .is_some_and(|m| m.settings().notify_on_download_finish);
+    if !enabled {
+        return;
+    }
+    let (title, body) = match (&item.state, &item.error) {
+        (DownloadState::Failed, Some(e)) => ("Download failed", format!("{}\n{e}", item.filename)),
+        (DownloadState::Failed, None) => ("Download failed", item.filename.clone()),
+        _ => ("Download complete", item.filename.clone()),
+    };
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
+/// Keep the computer from idling to sleep while downloads run.
+fn spawn_sleep_guard(mgr: Manager) {
+    std::thread::spawn(move || {
+        #[cfg(target_os = "macos")]
+        let mut holder: Option<std::process::Child> = None;
+        loop {
+            let hold = mgr.settings().prevent_sleep && mgr.active_count() > 0;
+            #[cfg(target_os = "macos")]
+            match (&mut holder, hold) {
+                (None, true) => {
+                    // `-w`: ends with us, even if we crash.
+                    holder = std::process::Command::new("/usr/bin/caffeinate")
+                        .args(["-i", "-w", &std::process::id().to_string()])
+                        .spawn()
+                        .ok();
+                }
+                (Some(c), false) => {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                    holder = None;
+                }
+                _ => {}
+            }
+            #[cfg(windows)]
+            {
+                #[link(name = "kernel32")]
+                extern "system" {
+                    fn SetThreadExecutionState(flags: u32) -> u32;
+                }
+                const CONTINUOUS: u32 = 0x8000_0000;
+                const SYSTEM_REQUIRED: u32 = 1;
+                // SAFETY: plain flag call. The state belongs to this thread,
+                // which lives as long as the app.
+                unsafe {
+                    SetThreadExecutionState(CONTINUOUS | if hold { SYSTEM_REQUIRED } else { 0 });
+                }
+            }
+            #[cfg(not(any(target_os = "macos", windows)))]
+            let _ = hold;
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        }
+    });
+}
+
+/// Watch the clipboard for newly copied links and offer them in the UI.
+#[cfg(target_os = "macos")]
+fn spawn_clipboard_watch(app: AppHandle, mgr: Manager) {
+    std::thread::spawn(move || {
+        let mut last: Option<String> = None;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            if !mgr.settings().clipboard_monitor {
+                last = None;
+                continue;
+            }
+            let Ok(out) = std::process::Command::new("/usr/bin/pbpaste").output() else { continue };
+            let text = String::from_utf8_lossy(&out.stdout).to_string();
+            // What was there before watching began isn't news.
+            let Some(prev) = last.replace(text.clone()) else { continue };
+            if prev == text || text.len() > 200_000 {
+                continue;
+            }
+            if text.contains("magnet:?") || looks_downloadable(&text) {
+                let _ = app.emit("clipboard-links", text);
+            }
+        }
+    });
+}
+
+/// Offer file, video and torrent links, but not every copied web address.
+#[cfg(target_os = "macos")]
+fn looks_downloadable(text: &str) -> bool {
+    use xdm_engine::{grab, DownloadKind, DownloadSource};
+    grab::extract_urls(text).iter().any(|u| {
+        let path = u.split(['?', '#']).next().unwrap_or("");
+        let file = path.splitn(4, '/').nth(3).unwrap_or("");
+        grab::is_metalink(u)
+            || grab::detect_source(u, None) != DownloadSource::Http
+            || (file.contains('.')
+                && !matches!(
+                    DownloadKind::from_filename(file),
+                    DownloadKind::File | DownloadKind::Other
+                ))
+    })
+}
+
+/// Run the user's "when everything has finished" choice. It applies once:
+/// otherwise the computer would go to sleep after every later download too.
+fn on_queue_finished(app: &AppHandle) {
+    let Some(mgr) = app.try_state::<Manager>() else { return };
+    let mut s = mgr.settings();
+    let action = std::mem::take(&mut s.on_finish);
+    if action == OnFinish::Nothing {
+        return;
+    }
+    let _ = mgr.set_settings(s.clone());
+    let _ = app.emit("settings-changed", s);
+    match action {
+        OnFinish::Nothing => {}
+        OnFinish::Quit => app.exit(0),
+        OnFinish::Sleep => {
+            #[cfg(target_os = "macos")]
+            let _ = std::process::Command::new("/usr/bin/pmset").arg("sleepnow").spawn();
+            #[cfg(windows)]
+            let _ = std::process::Command::new("rundll32.exe")
+                .args(["powrprof.dll,SetSuspendState", "0,1,0"])
+                .spawn();
+        }
+    }
 }
 
 /// Bring the main window back to the foreground (from the tray).
@@ -268,6 +465,7 @@ pub fn run() {
             let sink: EventSink = Arc::new(move |ev: EngineEvent| match ev {
                 EngineEvent::DownloadUpdated(item) => {
                     maybe_notify_started(&app_handle, &notified, &item);
+                    maybe_notify_ended(&app_handle, &notified, &item);
                     let _ = app_handle.emit("download-updated", item);
                 }
                 EngineEvent::DownloadRemoved(id) => {
@@ -277,6 +475,7 @@ pub fn run() {
                 EngineEvent::MediaChanged => {
                     let _ = app_handle.emit("media-changed", ());
                 }
+                EngineEvent::QueueFinished => on_queue_finished(&app_handle),
             });
 
             // Point the engine at the bundled binaries dir (yt-dlp) so it can
@@ -295,6 +494,9 @@ pub fn run() {
             let data_dir = xdm_engine::default_data_dir();
             let manager = Manager::new(data_dir, rt_handle(), sink);
             app.manage(manager.clone());
+            spawn_sleep_guard(manager.clone());
+            #[cfg(target_os = "macos")]
+            spawn_clipboard_watch(app.handle().clone(), manager.clone());
 
             // Start the browser-integration bridge if enabled.
             if manager.settings().bridge_enabled {
@@ -332,6 +534,16 @@ pub fn run() {
             get_media,
             add_url,
             add_torrent,
+            grab_links,
+            add_links,
+            import_file,
+            restart_download,
+            force_start,
+            set_priority,
+            set_url,
+            pause_all,
+            resume_all,
+            clear_completed,
             list_torrent_files,
             pause_download,
             resume_download,

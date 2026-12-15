@@ -9,22 +9,62 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 
 use axum::{
-    extract::State,
+    extract::{Request, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 use serde_json::Value;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use xdm_engine::{
+    grab,
     models::{DownloadSource, MediaItem},
-    Manager,
+    AddRequest, Manager,
 };
 
 /// Default loopback port the extension connects to (matches the extension).
 pub const BRIDGE_PORT: u16 = 8597;
 
+/// Browser extensions have their own origin schemes; web pages can't use them.
+fn is_extension_origin(origin: &HeaderValue) -> bool {
+    let o = origin.as_bytes();
+    [&b"chrome-extension://"[..], b"moz-extension://", b"safari-web-extension://"]
+        .iter()
+        .any(|p| o.starts_with(p))
+}
+
+/// Is this request from an extension or a local program, rather than a page?
+///
+/// Any website can send requests to 127.0.0.1. Without this check it could
+/// start downloads and read what the user has been watching.
+fn is_trusted(h: &HeaderMap) -> bool {
+    // Browsers always attach `Origin` to cross-origin POSTs.
+    let origin_ok = h.get(header::ORIGIN).map_or(true, is_extension_origin);
+    // A page that rebinds its own domain to 127.0.0.1 counts as same-origin,
+    // but still names itself in `Host`.
+    let host_ok = h.get(header::HOST).and_then(|v| v.to_str().ok()).map_or(true, |v| {
+        let name = v.rsplit_once(':').map_or(v, |(n, _)| n);
+        matches!(name, "127.0.0.1" | "localhost")
+    });
+    origin_ok && host_ok
+}
+
+async fn guard(req: Request, next: Next) -> Response {
+    if is_trusted(req.headers()) {
+        next.run(req).await
+    } else {
+        StatusCode::FORBIDDEN.into_response()
+    }
+}
+
 /// Start the bridge server. Runs until the process exits.
 pub async fn serve(manager: Manager, port: u16) -> std::io::Result<()> {
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(|o, _| is_extension_origin(o)))
+        .allow_methods(Any)
+        .allow_headers(Any);
     let app = Router::new()
         .route("/", get(health))
         .route("/sync", get(sync))
@@ -33,7 +73,8 @@ pub async fn serve(manager: Manager, port: u16) -> std::io::Result<()> {
         .route("/vid", post(vid))
         .route("/clear", post(clear))
         .route("/tab-update", post(tab_update))
-        .layer(CorsLayer::permissive())
+        .layer(middleware::from_fn(guard))
+        .layer(cors)
         .with_state(manager);
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
@@ -75,9 +116,8 @@ fn str_field(v: &Value, key: &str) -> Option<String> {
 /// `POST /download` — the extension handing off a captured download.
 async fn download(State(mgr): State<Manager>, Json(body): Json<Value>) -> Json<Value> {
     if let Some(url) = str_field(&body, "url") {
-        // Magnet links / .torrent files go to the BitTorrent engine.
-        if xdm_engine::torrent::is_torrent_input(&url) {
-            mgr.add_torrent(url, None);
+        // Only network links: a local path here would be read as a torrent.
+        if grab::extract_urls(&url).is_empty() {
             return Json(mgr.sync_json());
         }
         let mut headers = flatten_headers(body.get("requestHeaders"));
@@ -92,7 +132,14 @@ async fn download(State(mgr): State<Manager>, Json(body): Json<Value>) -> Json<V
             .cloned();
         let cookie = str_field(&body, "cookie");
         let filename = str_field(&body, "filename").filter(|s| !s.is_empty());
-        mgr.add(url, filename, headers, cookie, referrer);
+        mgr.add_request(AddRequest {
+            url,
+            filename,
+            headers,
+            cookie,
+            referrer,
+            ..Default::default()
+        });
     }
     Json(mgr.sync_json())
 }
@@ -103,6 +150,11 @@ fn is_junk_media(url: &str) -> bool {
     const JUNK_NAMES: &[&str] = &["open.mp3", "success.mp3", "failure.mp3", "no_input.mp3"];
     let lower = url.to_ascii_lowercase();
     if JUNK_NAMES.iter().any(|n| lower.contains(n)) {
+        return true;
+    }
+    // Pieces of a stream whose manifest is detected separately.
+    let path = lower.split(['?', '#']).next().unwrap_or("");
+    if path.ends_with(".ts") || path.ends_with(".m4s") {
         return true;
     }
     // YouTube's own adaptive delivery — handled by the page-URL yt-dlp entry.
@@ -118,9 +170,17 @@ async fn media(State(mgr): State<Manager>, Json(body): Json<Value>) -> Json<Valu
         let headers = flatten_headers(body.get("requestHeaders"));
         let content_type = str_field(&body, "contentType")
             .or_else(|| str_field(&body, "mimeType"))
-            .or_else(|| flatten_headers(body.get("responseHeaders")).remove("Content-Type"));
-        let file = xdm_engine::util::derive_filename(&url, None);
-        let title = str_field(&body, "title").unwrap_or_else(|| file.clone());
+            .or_else(|| flatten_headers(body.get("responseHeaders")).remove("Content-Type"))
+            .filter(|c| !c.is_empty());
+        let source = grab::detect_source(&url, content_type.as_deref());
+        let mut file = xdm_engine::util::derive_filename(&url, None);
+        let title = str_field(&body, "title").filter(|t| !t.trim().is_empty());
+        // Manifests are all called "master.m3u8"; the page title says more.
+        if source == DownloadSource::Ytdlp {
+            let name = title.clone().map(clean_title).unwrap_or_else(|| file.clone());
+            file = format!("{}.mp4", xdm_engine::util::sanitize_filename(&name));
+        }
+        let title = title.unwrap_or_else(|| file.clone());
         let size = body
             .get("fileSize")
             .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
@@ -136,7 +196,7 @@ async fn media(State(mgr): State<Manager>, Json(body): Json<Value>) -> Json<Valu
             file,
             size,
             url,
-            source: DownloadSource::Http,
+            source,
             content_type,
             page_url: str_field(&body, "pageUrl"),
             cookie: str_field(&body, "cookie"),
@@ -267,4 +327,35 @@ fn uuid_like(url: &str) -> String {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     format!("m{hash:016x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trusted(origin: Option<&'static str>, host: &'static str) -> bool {
+        let mut h = HeaderMap::new();
+        if let Some(o) = origin {
+            h.insert(header::ORIGIN, HeaderValue::from_static(o));
+        }
+        h.insert(header::HOST, HeaderValue::from_static(host));
+        is_trusted(&h)
+    }
+
+    #[test]
+    fn only_extensions_and_local_programs_are_trusted() {
+        assert!(trusted(None, "127.0.0.1:8597"));
+        assert!(trusted(Some("chrome-extension://abcdef"), "127.0.0.1:8597"));
+        assert!(!trusted(Some("https://evil.example"), "127.0.0.1:8597"));
+        assert!(!trusted(Some("http://localhost:3000"), "127.0.0.1:8597"));
+        assert!(!trusted(Some("null"), "127.0.0.1:8597"));
+        assert!(!trusted(None, "evil.example:8597"));
+    }
+
+    #[test]
+    fn stream_pieces_are_junk_but_manifests_are_not() {
+        assert!(is_junk_media("https://x.com/v/seg-12.ts?t=1"));
+        assert!(!is_junk_media("https://x.com/v/master.m3u8"));
+        assert!(!is_junk_media("https://x.com/v/movie.mp4"));
+    }
 }

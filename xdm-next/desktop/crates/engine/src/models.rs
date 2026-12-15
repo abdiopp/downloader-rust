@@ -4,10 +4,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Lifecycle state of a single download.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DownloadState {
     /// Queued but not yet started (waiting for a free slot).
+    #[default]
     Queued,
     /// Probing the URL for size / range support / filename.
     Connecting,
@@ -39,7 +40,7 @@ impl DownloadState {
 }
 
 /// Kind of source, used purely for UI categorisation / icons.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DownloadKind {
     File,
@@ -49,6 +50,7 @@ pub enum DownloadKind {
     Archive,
     Image,
     Program,
+    #[default]
     Other,
 }
 
@@ -75,6 +77,19 @@ impl DownloadKind {
             }
             "" => DownloadKind::Other,
             _ => DownloadKind::File,
+        }
+    }
+
+    /// Sub-folder used when downloads are sorted by category.
+    pub fn folder(self) -> &'static str {
+        match self {
+            DownloadKind::Video => "Video",
+            DownloadKind::Audio => "Audio",
+            DownloadKind::Document => "Documents",
+            DownloadKind::Archive => "Archives",
+            DownloadKind::Image => "Images",
+            DownloadKind::Program => "Programs",
+            DownloadKind::File | DownloadKind::Other => "Other",
         }
     }
 }
@@ -134,7 +149,7 @@ impl Segment {
 }
 
 /// The persisted, serialisable representation of a download.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DownloadItem {
     pub id: String,
     pub url: String,
@@ -187,6 +202,44 @@ pub struct DownloadItem {
     /// Selected file indices for a multi-file torrent (None = all files).
     #[serde(default)]
     pub torrent_files: Option<Vec<usize>>,
+    /// Folder the torrent's files live in, once known.
+    #[serde(default)]
+    pub torrent_dir: Option<String>,
+    // ---- reliability / queueing ----
+    /// Strong ETag or Last-Modified seen when the transfer began. Sent as
+    /// `If-Range` so a file that changed on the server is never spliced.
+    #[serde(default)]
+    pub validator: Option<String>,
+    /// Expected checksum as `algo:hex` (from the user, a metalink or headers).
+    #[serde(default)]
+    pub expected_hash: Option<String>,
+    /// Outcome of the checksum check, once one has run.
+    #[serde(default)]
+    pub hash_ok: Option<bool>,
+    /// Alternative URLs for the same file, tried when the current one fails.
+    #[serde(default)]
+    pub mirrors: Vec<String>,
+    /// Queue priority: higher starts first (-1 low, 0 normal, 1 high).
+    #[serde(default)]
+    pub priority: i8,
+    /// Started explicitly, ignoring the concurrency limits and the schedule.
+    #[serde(default)]
+    pub forced: bool,
+    /// Paused by the scheduler rather than the user.
+    #[serde(default)]
+    pub auto_paused: bool,
+    /// The user picked the filename, so the server's is ignored.
+    #[serde(default)]
+    pub name_fixed: bool,
+    /// The user picked the folder, so rules and categories are ignored.
+    #[serde(default)]
+    pub dir_fixed: bool,
+    /// Connections currently open (transient).
+    #[serde(default)]
+    pub connections: u32,
+    /// Short transient note ("Retrying in 5 s", "Extracting…").
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 impl DownloadItem {
@@ -231,13 +284,78 @@ pub struct MediaItem {
     pub headers: HashMap<String, String>,
 }
 
+/// What to do when the target file already exists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IfExists {
+    /// Save as `name (1).ext`.
+    #[default]
+    Rename,
+    Overwrite,
+    /// Don't download it again.
+    Skip,
+}
+
+/// What the app does once the queue runs dry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnFinish {
+    #[default]
+    Nothing,
+    Sleep,
+    Quit,
+}
+
+/// Sends matching downloads to a folder. Empty conditions match everything.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FolderRule {
+    /// Host to match, including its subdomains.
+    pub host: String,
+    /// Filename wildcard (`*` and `?`), case-insensitive.
+    pub pattern: String,
+    /// Absolute, or relative to the download folder.
+    pub folder: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScheduleAction {
+    /// Downloads run only inside windows of this kind (if there are any).
+    #[default]
+    Download,
+    /// Use `limit` as the speed limit during the window.
+    Limit,
+}
+
+/// A recurring weekly time window, in local time.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScheduleEntry {
+    pub enabled: bool,
+    /// Bit 0 = Monday … bit 6 = Sunday; the day the window *starts*.
+    pub days: u8,
+    /// Minutes after midnight. `end <= start` runs past midnight.
+    pub start: u16,
+    pub end: u16,
+    pub action: ScheduleAction,
+    /// Bytes/sec for [`ScheduleAction::Limit`] (0 = unlimited).
+    pub limit: u64,
+}
+
 /// User-configurable engine + app settings.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// Missing fields fall back to their defaults, so settings files written by
+/// older versions keep working.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     /// Default connections per download (segments).
     pub max_connections: usize,
     /// Max simultaneous active downloads.
     pub max_concurrent: usize,
+    /// Max simultaneous downloads from one host (0 = no separate limit).
+    pub max_per_host: usize,
     /// Default save directory.
     pub download_dir: String,
     /// Global speed limit in bytes/sec (0 = unlimited).
@@ -248,53 +366,73 @@ pub struct Settings {
     pub monitoring_enabled: bool,
     /// UI theme.
     pub theme: String,
+    // ---- reliability ----
+    /// Consecutive failures without progress before giving up.
+    pub max_retries: u32,
+    /// First retry delay; doubles on each further failure.
+    pub retry_delay_secs: u64,
+    /// Replace a connection that has received nothing for this long.
+    pub stall_timeout_secs: u64,
+    /// Refuse to start if this much space wouldn't remain, in mebibytes.
+    pub min_free_space_mb: u64,
+    /// Proxy URL (http, https or socks5). Empty = system proxy.
+    pub proxy: String,
+    // ---- files ----
+    pub if_exists: IfExists,
+    /// Check checksums when one is known.
+    pub verify_hash: bool,
+    /// Give finished files the server's modification date.
+    pub keep_server_date: bool,
+    /// Drop finished downloads from the list (files are kept).
+    pub remove_completed: bool,
+    /// Sort downloads into Video/Audio/Documents/… folders.
+    pub category_folders: bool,
+    pub folder_rules: Vec<FolderRule>,
+    // ---- archives ----
+    pub auto_extract: bool,
+    pub delete_archive_after_extract: bool,
+    pub archive_passwords: Vec<String>,
+    // ---- automation ----
+    /// Continue downloads that were running when the app quit.
+    pub resume_on_startup: bool,
+    pub schedule_enabled: bool,
+    pub schedule: Vec<ScheduleEntry>,
+    /// Folder polled for .torrent, .metalink/.meta4 and .txt link lists.
+    pub watch_folder: String,
+    /// Offer links copied to the clipboard.
+    pub clipboard_monitor: bool,
+    pub on_finish: OnFinish,
+    /// Keep the computer awake while downloading.
+    pub prevent_sleep: bool,
     // ---- torrent (BitTorrent) settings ----
     /// TCP/UDP listen port for BitTorrent (0 = random).
-    #[serde(default = "default_torrent_port")]
     pub torrent_port: u16,
     /// Enable the DHT (trackerless peer discovery).
-    #[serde(default = "default_true")]
     pub torrent_enable_dht: bool,
     /// Enable UPnP port forwarding for better connectivity.
-    #[serde(default = "default_true")]
     pub torrent_enable_upnp: bool,
     /// Global torrent download speed limit in bytes/sec (0 = unlimited).
-    #[serde(default)]
     pub torrent_download_limit: u64,
     /// Global torrent upload speed limit in bytes/sec (0 = unlimited).
-    #[serde(default)]
     pub torrent_upload_limit: u64,
     /// Keep seeding after a torrent finishes downloading.
-    #[serde(default = "default_true")]
     pub torrent_seeding: bool,
     /// Inject a curated list of public trackers into every (non-private)
     /// torrent. Magnet links often ship with few or no trackers and rely on
     /// DHT alone, which is slow to bootstrap — extra trackers find peers far
     /// faster and dramatically improve download speed.
-    #[serde(default = "default_true")]
     pub torrent_add_default_trackers: bool,
     /// In-memory write-back cache for torrent data, in mebibytes (0 = off).
     /// Buffers piece writes so a slow disk doesn't throttle peer throughput.
-    #[serde(default = "default_torrent_cache_mb")]
     pub torrent_cache_mb: usize,
     // ---- application behaviour ----
     /// Keep running in the background with a menu-bar/tray icon (and no dock or
     /// taskbar entry) instead of quitting when the main window is closed.
-    #[serde(default = "default_true")]
     pub run_in_background: bool,
     /// Show a system notification when a download starts.
-    #[serde(default = "default_true")]
     pub notify_on_download_start: bool,
-}
-
-fn default_torrent_port() -> u16 {
-    6881
-}
-fn default_true() -> bool {
-    true
-}
-fn default_torrent_cache_mb() -> usize {
-    64
+    /// Show a system notification when a download finishes or fails.
+    pub notify_on_download_finish: bool,
 }
 
 impl Default for Settings {
@@ -306,21 +444,44 @@ impl Default for Settings {
         Settings {
             max_connections: 8,
             max_concurrent: 4,
+            max_per_host: 0,
             download_dir,
             speed_limit: 0,
             bridge_enabled: true,
             monitoring_enabled: true,
             theme: "dark".to_string(),
-            torrent_port: default_torrent_port(),
+            max_retries: 5,
+            retry_delay_secs: 3,
+            stall_timeout_secs: 30,
+            min_free_space_mb: 256,
+            proxy: String::new(),
+            if_exists: IfExists::Rename,
+            verify_hash: true,
+            keep_server_date: false,
+            remove_completed: false,
+            category_folders: false,
+            folder_rules: Vec::new(),
+            auto_extract: false,
+            delete_archive_after_extract: false,
+            archive_passwords: Vec::new(),
+            resume_on_startup: false,
+            schedule_enabled: false,
+            schedule: Vec::new(),
+            watch_folder: String::new(),
+            clipboard_monitor: false,
+            on_finish: OnFinish::Nothing,
+            prevent_sleep: true,
+            torrent_port: 6881,
             torrent_enable_dht: true,
             torrent_enable_upnp: true,
             torrent_download_limit: 0,
             torrent_upload_limit: 0,
             torrent_seeding: true,
             torrent_add_default_trackers: true,
-            torrent_cache_mb: default_torrent_cache_mb(),
+            torrent_cache_mb: 64,
             run_in_background: true,
             notify_on_download_start: true,
+            notify_on_download_finish: true,
         }
     }
 }

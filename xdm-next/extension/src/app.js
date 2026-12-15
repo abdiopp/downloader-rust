@@ -147,7 +147,8 @@ export class App {
     if (!this.monitoring) return;
 
     const url = item.finalUrl || item.url;
-    if (!url) return;
+    // blob: and data: URLs only exist inside the page; the app can't fetch them.
+    if (!/^(https?|ftp):/i.test(url || '')) return;
 
     const host = hostOf(url);
     if (hostMatches(host, this.state.blockedHosts)) return;
@@ -159,13 +160,12 @@ export class App {
 
     log('intercepting download', url);
 
-    // Take the download away from Chrome.
-    try {
-      await chrome.downloads.cancel(item.id);
-      await chrome.downloads.erase({ id: item.id });
-    } catch (e) {
-      warn('could not cancel/erase download', e);
-    }
+    // Hold Chrome's copy until the app has accepted the download, so nothing
+    // is lost if the handoff fails.
+    const paused = await chrome.downloads.pause(item.id).then(
+      () => true,
+      () => false,
+    );
 
     const cookie = await this.getCookieString(url);
     const requestHeaders = {};
@@ -179,7 +179,7 @@ export class App {
     }
     if (item.mime) responseHeaders['Content-Type'] = [item.mime];
 
-    this.connector.postMessage(ENDPOINTS.download, {
+    const accepted = await this.connector.postMessage(ENDPOINTS.download, {
       url,
       cookie,
       requestHeaders,
@@ -188,6 +188,18 @@ export class App {
       fileSize: item.totalBytes && item.totalBytes > 0 ? item.totalBytes : 0,
       mimeType: item.mime || '',
     });
+
+    if (!accepted) {
+      warn('handoff failed; leaving the download to Chrome');
+      if (paused) await chrome.downloads.resume(item.id).catch(() => {});
+      return;
+    }
+    try {
+      await chrome.downloads.cancel(item.id);
+      await chrome.downloads.erase({ id: item.id });
+    } catch (e) {
+      warn('could not cancel/erase download', e);
+    }
   }
 
   async getCookieString(url) {
@@ -263,9 +275,13 @@ export class App {
       'Content-Length',
     ]);
     const cookie = await this.getCookieString(url);
+    // Stream URLs are cryptic, so name them after the page.
+    const tab = details.tabId >= 0 ? await chrome.tabs.get(details.tabId).catch(() => null) : null;
 
     this.connector.postMessage(ENDPOINTS.media, {
       url,
+      title: pathMatches && !/\.(m3u8|mpd)$/.test(pathOf(url)) ? '' : (tab && tab.title) || '',
+      pageUrl: (tab && tab.url) || '',
       cookie,
       requestHeaders,
       responseHeaders,

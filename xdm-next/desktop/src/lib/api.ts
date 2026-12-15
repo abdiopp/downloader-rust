@@ -2,7 +2,13 @@
 // Rust engine. In a plain browser (Vite preview / design review), a fully
 // simulated in-memory backend keeps the UI interactive.
 
-import type { DownloadItem, MediaItem, Settings, TorrentInfo } from "../types";
+import type {
+  DownloadItem,
+  GrabbedLink,
+  MediaItem,
+  Settings,
+  TorrentInfo,
+} from "../types";
 
 export const IS_TAURI =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -12,13 +18,24 @@ type Unlisten = () => void;
 export interface Backend {
   getDownloads(): Promise<DownloadItem[]>;
   getMedia(): Promise<MediaItem[]>;
-  addUrl(url: string, filename?: string): Promise<string>;
+  addUrl(url: string, filename?: string, hash?: string): Promise<string>;
+  grabLinks(text: string): Promise<GrabbedLink[]>;
+  addLinks(links: GrabbedLink[], folder?: string): Promise<void>;
+  importFile(path: string): Promise<number>;
   addTorrent(input: string, onlyFiles?: number[]): Promise<string>;
   listTorrentFiles(input: string): Promise<TorrentInfo>;
-  pickTorrentFile(): Promise<string | null>;
+  /** Pick a .torrent, metalink or text file of links. */
+  pickLinkFile(): Promise<string | null>;
   pause(id: string): Promise<void>;
   resume(id: string): Promise<void>;
   retry(id: string): Promise<void>;
+  restart(id: string): Promise<void>;
+  forceStart(id: string): Promise<void>;
+  setPriority(id: string, priority: number): Promise<void>;
+  setUrl(id: string, url: string): Promise<void>;
+  pauseAll(): Promise<void>;
+  resumeAll(): Promise<void>;
+  clearCompleted(): Promise<void>;
   remove(id: string, deleteFile: boolean): Promise<void>;
   grabMedia(id: string, quality?: string): Promise<void>;
   clearMedia(): Promise<void>;
@@ -31,6 +48,8 @@ export interface Backend {
   onDownloadUpdated(cb: (d: DownloadItem) => void): Unlisten;
   onDownloadRemoved(cb: (id: string) => void): Unlisten;
   onMediaChanged(cb: () => void): Unlisten;
+  onSettingsChanged(cb: (s: Settings) => void): Unlisten;
+  onClipboardLinks(cb: (text: string) => void): Unlisten;
 }
 
 // ---------------------------------------------------------------------------
@@ -57,21 +76,36 @@ function createTauriBackend(): Backend {
   return {
     getDownloads: () => invoke("get_downloads"),
     getMedia: () => invoke("get_media"),
-    addUrl: (url, filename) => invoke("add_url", { url, filename }),
+    addUrl: (url, filename, hash) => invoke("add_url", { url, filename, hash }),
+    grabLinks: (text) => invoke("grab_links", { text }),
+    addLinks: (links, folder) => invoke("add_links", { links, package: folder }),
+    importFile: (path) => invoke("import_file", { path }),
     addTorrent: (input, onlyFiles) =>
       invoke("add_torrent", { input, onlyFiles: onlyFiles ?? null }),
     listTorrentFiles: (input) => invoke("list_torrent_files", { input }),
-    async pickTorrentFile() {
+    async pickLinkFile() {
       const { open } = await import("@tauri-apps/plugin-dialog");
       const res = await open({
         multiple: false,
-        filters: [{ name: "Torrent", extensions: ["torrent"] }],
+        filters: [
+          {
+            name: "Torrent, metalink or link list",
+            extensions: ["torrent", "metalink", "meta4", "txt"],
+          },
+        ],
       });
       return typeof res === "string" ? res : null;
     },
     pause: (id) => invoke("pause_download", { id }),
     resume: (id) => invoke("resume_download", { id }),
     retry: (id) => invoke("retry_download", { id }),
+    restart: (id) => invoke("restart_download", { id }),
+    forceStart: (id) => invoke("force_start", { id }),
+    setPriority: (id, priority) => invoke("set_priority", { id, priority }),
+    setUrl: (id, url) => invoke("set_url", { id, url }),
+    pauseAll: () => invoke("pause_all"),
+    resumeAll: () => invoke("resume_all"),
+    clearCompleted: () => invoke("clear_completed"),
     remove: (id, deleteFile) =>
       invoke("remove_download", { id, deleteFile }),
     grabMedia: (id, quality) => invoke("grab_media", { id, quality }),
@@ -98,6 +132,8 @@ function createTauriBackend(): Backend {
     onDownloadUpdated: (cb) => subscribe("download-updated", cb),
     onDownloadRemoved: (cb) => subscribe("download-removed", cb),
     onMediaChanged: (cb) => subscribe("media-changed", () => cb()),
+    onSettingsChanged: (cb) => subscribe("settings-changed", cb),
+    onClipboardLinks: (cb) => subscribe("clipboard-links", cb),
   };
 }
 
@@ -264,6 +300,29 @@ function createMockBackend(): Backend {
     torrent_cache_mb: 64,
     run_in_background: true,
     notify_on_download_start: true,
+    notify_on_download_finish: true,
+    max_per_host: 0,
+    max_retries: 5,
+    retry_delay_secs: 3,
+    stall_timeout_secs: 30,
+    min_free_space_mb: 256,
+    proxy: "",
+    if_exists: "rename",
+    verify_hash: true,
+    keep_server_date: false,
+    remove_completed: false,
+    category_folders: false,
+    folder_rules: [],
+    auto_extract: false,
+    delete_archive_after_extract: false,
+    archive_passwords: [],
+    resume_on_startup: false,
+    schedule_enabled: false,
+    schedule: [],
+    watch_folder: "",
+    clipboard_monitor: false,
+    on_finish: "nothing",
+    prevent_sleep: true,
   };
 
   const emit = (d: DownloadItem) => updatedCbs.forEach((cb) => cb({ ...d }));
@@ -302,7 +361,7 @@ function createMockBackend(): Backend {
 
   const find = (id: string) => downloads.find((d) => d.id === id);
 
-  return {
+  const backend: Backend = {
     async getDownloads() {
       return downloads.map((d) => ({ ...d }));
     },
@@ -378,7 +437,25 @@ function createMockBackend(): Backend {
         files,
       };
     },
-    async pickTorrentFile() {
+    async grabLinks(text) {
+      await new Promise((r) => setTimeout(r, 700));
+      const urls = text.match(/(?:https?|ftp):\/\/\S+/g) ?? [];
+      return urls.map((url, i) => ({
+        url,
+        filename: url.split("/").pop() || "download",
+        size: 12_000_000 * (i + 1),
+        kind: "file",
+        source: "http",
+        error: url.includes("gone") ? "HTTP 404 – file not found" : null,
+      }));
+    },
+    async addLinks(links) {
+      for (const l of links) await backend.addUrl(l.url, l.filename);
+    },
+    async importFile() {
+      return 1;
+    },
+    async pickLinkFile() {
       return "/Users/you/Downloads/example.torrent";
     },
     async pause(id) {
@@ -406,6 +483,32 @@ function createMockBackend(): Backend {
         d.speed = 5_000_000;
         emit(d);
       }
+    },
+    restart: (id) => backend.retry(id),
+    forceStart: (id) => backend.resume(id),
+    async setPriority(id, priority) {
+      const d = find(id);
+      if (d) {
+        d.priority = priority;
+        emit(d);
+      }
+    },
+    async setUrl(id, url) {
+      const d = find(id);
+      if (d) {
+        d.url = url;
+        emit(d);
+      }
+    },
+    async pauseAll() {
+      for (const d of downloads) if (d.state === "downloading") await backend.pause(d.id);
+    },
+    async resumeAll() {
+      for (const d of downloads) if (d.state === "paused") await backend.resume(d.id);
+    },
+    async clearCompleted() {
+      for (const d of downloads.filter((d) => d.state === "completed"))
+        await backend.remove(d.id, false);
     },
     async remove(id) {
       const i = downloads.findIndex((d) => d.id === id);
@@ -471,7 +574,10 @@ function createMockBackend(): Backend {
       mediaCbs.add(cb);
       return () => mediaCbs.delete(cb);
     },
+    onSettingsChanged: () => () => {},
+    onClipboardLinks: () => () => {},
   };
+  return backend;
 }
 
 export const api: Backend = IS_TAURI

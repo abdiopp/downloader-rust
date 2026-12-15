@@ -80,9 +80,26 @@ Works in Chrome, Edge, Brave, Vivaldi, Opera and other Chromium browsers.
 
 ## Engine notes
 
-- **Segmentation** — a resumable download is split into *N* byte-range connections (`Settings → Connections per download`) written directly into their region of a preallocated `.xdmdownload` file, renamed on completion.
-- **Resume** — per-segment progress is persisted to `downloads.json`, so pausing (or quitting) and resuming continues from where each segment left off. Servers that don't honour HTTP ranges fall back to a single stream.
+- **Segmentation** — a resumable download is split into *N* byte-range connections (`Settings → Connections per download`) written directly into their region of a preallocated `.xdmdownload` file, renamed on completion. A connection that finishes early takes over half of the largest remaining part.
+- **Recovery** — dropped and stalled connections are replaced with increasing delays; `Retry-After` is honoured; servers that cap connections get as many as they accept; mirrors take over when a link dies.
+- **Integrity** — progress only counts data actually written. If the file changed on the server (`If-Range`), or the server ignores ranges, the download restarts instead of mixing two versions. Checksums (MD5, SHA-1, SHA-256, SHA-512, CRC32) come from you, a metalink, or response headers.
+- **Resume** — per-segment progress is persisted to `downloads.json` (written atomically, with a backup). *Replace link…* continues a download whose link has expired.
 - **State** lives under the OS config dir (`~/Library/Application Support/xdm-next` on macOS, `%APPDATA%\xdm-next` on Windows).
+
+### Features
+
+| Area | What's there |
+| --- | --- |
+| **Link grabber** | Paste any text: links are found, checked for name and size, and listed. Expands `file[01-20].zip`, reads metalinks, and finds the files linked from a web page. |
+| **Queue** | Priorities, *Start now*, per-site limit, pause/resume all. |
+| **Automation** | Weekly download and speed-limit windows, watch folder (`.torrent`, `.metalink`/`.meta4`, `.txt`), clipboard watching (macOS), sleep or quit when finished. |
+| **Files** | Folder rules by site and name, category folders, keep/replace/skip existing files, disk-space check. |
+| **Archives** | Automatic extraction with a password list. Uses 7-Zip if installed, otherwise the system's `bsdtar`; multi-part archives need 7-Zip. |
+| **Network** | HTTP(S), FTP with resume, HTTP/SOCKS5 proxy, live global speed limit. |
+
+The bridge only answers browser extensions and local programs; requests from web pages are refused.
+
+The engine's behaviour is tested against a deliberately broken server: `cargo test -p xdm-engine`.
 
 ### Streaming sites (yt-dlp)
 
@@ -90,4 +107,4 @@ When the extension reports a watched video page (e.g. `youtube.com/watch?v=…`)
 
 ## Status
 
-A working core: real segmented downloads, resume, the browser bridge, media detection, **YouTube/streaming download via yt-dlp+ffmpeg**, and the full UI. Further XDM features (in-app HLS/DASH muxing without yt-dlp, format conversion, scheduler) build naturally on the engine.
+A working core with the features above. Not planned: per-site file-hoster plugins, premium accounts and captcha solving.

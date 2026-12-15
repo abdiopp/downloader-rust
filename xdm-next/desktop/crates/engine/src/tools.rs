@@ -62,3 +62,13 @@ pub fn find_tool(name: &str) -> Option<PathBuf> {
 pub fn ffmpeg_dir() -> Option<PathBuf> {
     find_tool("ffmpeg").and_then(|p| p.parent().map(Path::to_path_buf))
 }
+
+/// A command for a helper process that never opens a console window and dies
+/// with its handle.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    let mut c = tokio::process::Command::new(program);
+    c.kill_on_drop(true).stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    c
+}

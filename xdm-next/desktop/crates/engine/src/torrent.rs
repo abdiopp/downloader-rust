@@ -2,13 +2,14 @@
 //! `.torrent` files, DHT, UPnP, rate limits — no external binary).
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use librqbit::limits::LimitsConfig;
 use librqbit::{
-    AddTorrent, ListOnlyResponse, PeerConnectionOptions, Session, SessionOptions,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, ListOnlyResponse, PeerConnectionOptions,
+    Session, SessionOptions,
 };
 use serde::{Deserialize, Serialize};
 
@@ -103,6 +104,12 @@ fn default_tracker_urls() -> HashSet<url::Url> {
         .collect()
 }
 
+/// Apply changed speed limits to a running session.
+pub fn apply_limits(session: &TorrentSession, settings: &Settings) {
+    session.ratelimits.set_download_bps(bps(settings.torrent_download_limit));
+    session.ratelimits.set_upload_bps(bps(settings.torrent_upload_limit));
+}
+
 /// Create a librqbit session configured from the user's torrent settings.
 pub async fn create_session(settings: &Settings) -> anyhow::Result<TorrentSession> {
     let dir = PathBuf::from(&settings.download_dir);
@@ -155,10 +162,64 @@ pub async fn build_add_torrent(input: &str) -> anyhow::Result<AddTorrent<'static
     }
 }
 
+/// Read a torrent's metadata without downloading its contents.
+pub async fn resolve(
+    session: &TorrentSession,
+    add: AddTorrent<'_>,
+    dir: Option<&Path>,
+) -> anyhow::Result<ListOnlyResponse> {
+    let opts = AddTorrentOptions {
+        list_only: true,
+        output_folder: dir.map(|d| d.to_string_lossy().to_string()),
+        ..Default::default()
+    };
+    match session.add_torrent(add, Some(opts)).await? {
+        AddTorrentResponse::ListOnly(l) => Ok(l),
+        _ => anyhow::bail!("could not read the torrent"),
+    }
+}
+
+/// Trackers named in a magnet link.
+pub fn magnet_trackers(input: &str) -> Vec<String> {
+    match url::Url::parse(input) {
+        Ok(u) if u.scheme() == "magnet" => u
+            .query_pairs()
+            .filter(|(k, _)| k == "tr" || k.starts_with("tr."))
+            .map(|(_, v)| v.to_string())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Delete the files a torrent describes from `dir`, then any folders that
+/// leaves empty. Other files are never touched. `own_dir` says that `dir`
+/// was created for this torrent and may go too.
+pub fn delete_files(torrent: &[u8], dir: &Path, own_dir: bool) {
+    let Ok(meta) = librqbit::torrent_from_bytes::<librqbit::ByteBufOwned>(torrent) else {
+        return;
+    };
+    let Ok(files) = meta.info.iter_file_details() else { return };
+    let mut parents = std::collections::BTreeSet::new();
+    for f in files {
+        // `to_pathbuf` rejects `..` and other escapes.
+        let Ok(rel) = f.filename.to_pathbuf() else { continue };
+        std::fs::remove_file(dir.join(&rel)).ok();
+        parents.extend(rel.ancestors().skip(1).map(Path::to_path_buf));
+    }
+    // Deepest first; `remove_dir` refuses anything that isn't empty.
+    for p in parents.iter().rev().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::remove_dir(dir.join(p)).ok();
+    }
+    if own_dir {
+        std::fs::remove_dir(dir).ok();
+    }
+}
+
 /// Whether an input string looks like a torrent (magnet or `.torrent`).
 pub fn is_torrent_input(input: &str) -> bool {
     let s = input.trim().to_ascii_lowercase();
-    s.starts_with("magnet:") || s.ends_with(".torrent")
+    let path = s.split(['?', '#']).next().unwrap_or("");
+    s.starts_with("magnet:") || path.ends_with(".torrent")
 }
 
 /// Best-effort display name for a torrent before its metadata is available.

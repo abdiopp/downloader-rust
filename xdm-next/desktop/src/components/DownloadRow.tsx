@@ -16,10 +16,13 @@ import {
   Magnet,
   ArrowUp,
   Users,
+  ShieldCheck,
 } from "lucide-react";
+import { useState } from "react";
 import type { DownloadItem, DownloadKind } from "../types";
 import { useStore } from "../store";
 import { api } from "../lib/api";
+import { RowMenu } from "./RowMenu";
 import {
   formatBytes,
   formatSpeed,
@@ -66,6 +69,7 @@ function IconButton({
 
 export function DownloadRow({ item }: { item: DownloadItem }) {
   const { pause, resume, retry, remove } = useStore();
+  const [link, setLink] = useState<string | null>(null);
   const isTorrent = item.source === "torrent";
   const base = KIND_STYLE[item.kind] ?? KIND_STYLE.file;
   const Icon = isTorrent ? Magnet : base.icon;
@@ -83,6 +87,8 @@ export function DownloadRow({ item }: { item: DownloadItem }) {
   const multi = segs.length > 1;
 
   const statusLine = () => {
+    // Retries, checksum runs and the like explain themselves.
+    if (isBusy && item.note) return <span className="text-amber-400">{item.note}</span>;
     switch (item.state) {
       case "connecting":
         return (
@@ -91,7 +97,9 @@ export function DownloadRow({ item }: { item: DownloadItem }) {
           </span>
         );
       case "queued":
-        return <span className="text-ink-400">Queued</span>;
+        return <span className="text-ink-400">
+            {item.priority === 1 ? "Queued · high priority" : item.priority === -1 ? "Queued · low priority" : "Queued"}
+          </span>;
       case "assembling":
         return <span className="text-brand-400">Processing…</span>;
       case "downloading":
@@ -107,10 +115,10 @@ export function DownloadRow({ item }: { item: DownloadItem }) {
                 {formatEta(eta)} left
               </>
             )}
-            {multi && (
+            {!!item.connections && item.connections > 1 && (
               <>
                 <span className="mx-1.5 text-ink-600">·</span>
-                {segs.length} connections
+                {item.connections} connections
               </>
             )}
             {isTorrent && (
@@ -132,7 +140,7 @@ export function DownloadRow({ item }: { item: DownloadItem }) {
       case "paused":
         return (
           <span className="text-ink-400">
-            Paused · {formatBytes(item.downloaded)}
+            {item.auto_paused ? "Waiting for schedule" : "Paused"} · {formatBytes(item.downloaded)}
             {item.total_size > 0 && ` of ${formatBytes(item.total_size)}`}
           </span>
         );
@@ -141,6 +149,13 @@ export function DownloadRow({ item }: { item: DownloadItem }) {
           <span className="flex items-center gap-1.5 text-ink-400">
             <CircleCheck size={13} className="text-emerald-400" />
             {formatBytes(item.total_size)} · {timeAgo(item.created_at)}
+            {item.hash_ok && (
+              <span className="inline-flex items-center gap-1 text-emerald-400" title={item.expected_hash ?? ""}>
+                <ShieldCheck size={13} />
+                Checksum OK
+              </span>
+            )}
+            {item.note && <span>· {item.note}</span>}
           </span>
         );
       case "failed":
@@ -154,6 +169,14 @@ export function DownloadRow({ item }: { item: DownloadItem }) {
   };
 
   const onRemove = () => remove(item.id, item.state !== "completed");
+  const replaceLink = () =>
+    api
+      .setUrl(item.id, link ?? "")
+      .then(() => {
+        setLink(null);
+        resume(item.id);
+      })
+      .catch((e) => alert(`Couldn't replace the link:\n${e}`));
   const openFile = () =>
     api.openPath(item.save_path).catch((e) => alert(`Couldn't open file:\n${e}`));
   const revealFile = () =>
@@ -183,8 +206,8 @@ export function DownloadRow({ item }: { item: DownloadItem }) {
         </div>
 
         {/* Row actions */}
-        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
-          {isBusy && item.state !== "queued" && (
+        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition focus-within:opacity-100 group-hover:opacity-100">
+          {isBusy && (
             <IconButton title="Pause" onClick={() => pause(item.id)}>
               <Pause size={16} />
             </IconButton>
@@ -209,11 +232,43 @@ export function DownloadRow({ item }: { item: DownloadItem }) {
               </IconButton>
             </>
           )}
+          <RowMenu item={item} onReplaceLink={() => setLink("")} />
           <IconButton title="Remove" onClick={onRemove} danger>
             <Trash2 size={16} />
           </IconButton>
         </div>
       </div>
+
+      {link !== null && (
+        <form
+          className="mt-2.5 flex items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            replaceLink();
+          }}
+        >
+          <input
+            autoFocus
+            value={link}
+            onChange={(e) => setLink(e.target.value)}
+            placeholder="New link to the same file; progress is kept"
+            className="min-w-0 flex-1 rounded-lg border border-ink-700 bg-ink-900 px-3 py-1.5 text-sm text-ink-100 placeholder:text-ink-500 outline-none focus:border-brand-500/60"
+          />
+          <button
+            type="button"
+            onClick={() => setLink(null)}
+            className="rounded-lg px-3 py-1.5 text-sm text-ink-300 hover:bg-ink-700"
+          >
+            Cancel
+          </button>
+          <button
+            disabled={!link.trim()}
+            className="rounded-lg bg-brand-500 px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-400 disabled:opacity-40"
+          >
+            Resume
+          </button>
+        </form>
+      )}
 
       {/* Progress bar for anything not completed. Multi-connection downloads
           show one mini bar per parallel segment (like IDM). */}
@@ -231,8 +286,8 @@ export function DownloadRow({ item }: { item: DownloadItem }) {
             </div>
             {/* Per-connection segments */}
             <div
-              className="flex gap-0.5"
-              title={`${segs.length} parallel connections`}
+              className="flex gap-px"
+              title="Parts of the file, by progress"
             >
               {segs.map((s, i) => {
                 const size = Math.max(1, s.end - s.start + 1);
@@ -240,7 +295,8 @@ export function DownloadRow({ item }: { item: DownloadItem }) {
                 return (
                   <div
                     key={i}
-                    className="h-1 flex-1 overflow-hidden rounded-full bg-ink-750"
+                    className="h-1 overflow-hidden rounded-full bg-ink-750"
+                    style={{ flex: `${size} 1 0` }}
                   >
                     <div
                       className={`h-full rounded-full bg-brand-400/70 transition-[width] duration-300 ${

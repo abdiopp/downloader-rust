@@ -7,13 +7,12 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
 
-use crate::download::{RunOutcome, CTRL_CANCEL, CTRL_PAUSE};
+use crate::download::RunOutcome;
+use crate::limit::{Control, Signal};
 use crate::tools;
 
 /// One progress sample parsed from `yt-dlp`.
@@ -123,6 +122,16 @@ mod tests {
     }
 
     #[test]
+    fn only_own_partials_are_removed() {
+        for n in ["v.f137.mp4", "v.mp4.part", "v.f1.mp4.part-Frag3.part", "v.mp4.ytdl"] {
+            assert!(is_partial(n, "v"), "{n}");
+        }
+        for n in ["v.mp4", "v2.mp4.part", "v.final.mp4"] {
+            assert!(!is_partial(n, "v"), "{n}");
+        }
+    }
+
+    #[test]
     fn video_presets_produce_mp4() {
         for q in ["best", "1080", "720", "480", "360"] {
             assert_eq!(output_ext(q), "mp4");
@@ -134,6 +143,30 @@ mod tests {
 /// Is `yt-dlp` available? Returns its resolved path.
 pub fn locate() -> Option<PathBuf> {
     tools::find_tool("yt-dlp")
+}
+
+/// Delete the temporary files an abandoned download left next to `out_path`.
+pub fn remove_partials(out_path: &Path) {
+    let (Some(dir), Some(stem)) = (out_path.parent(), out_path.file_stem()) else { return };
+    let stem = stem.to_string_lossy();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if is_partial(&name, &stem) {
+            std::fs::remove_file(e.path()).ok();
+        }
+    }
+}
+
+/// `stem.f137.mp4`, `stem.mp4.part`, `stem.mp4.part-Frag3.part`, `stem.mp4.ytdl`
+fn is_partial(name: &str, stem: &str) -> bool {
+    let Some(rest) = name.strip_prefix(stem).and_then(|r| r.strip_prefix('.')) else {
+        return false;
+    };
+    let format_id = rest
+        .strip_prefix('f')
+        .and_then(|r| r.split_once('.'))
+        .is_some_and(|(id, _)| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+    format_id || rest.ends_with(".part") || rest.ends_with(".ytdl")
 }
 
 /// Parse the true output path from a yt-dlp status line. The last such line
@@ -157,19 +190,61 @@ fn parse_destination(line: &str) -> Option<PathBuf> {
     None
 }
 
+/// Request details and limits passed through to yt-dlp.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Parallel fragment connections (IDM-style acceleration).
+    pub concurrency: usize,
+    /// Bytes/sec, 0 = unlimited.
+    pub limit: u64,
+    pub referrer: Option<String>,
+    pub user_agent: Option<String>,
+    /// `Cookie` header value the browser would send for the URL.
+    pub cookie: Option<String>,
+    pub proxy: String,
+    pub overwrite: bool,
+    pub retries: u32,
+}
+
+/// Cookies go through a private temporary file: on the command line they'd be
+/// visible to every user of the machine.
+struct CookieFile(PathBuf);
+
+impl CookieFile {
+    fn new(url: &str, cookie: &str) -> Option<Self> {
+        let u = url::Url::parse(url).ok()?;
+        let secure = if u.scheme() == "https" { "TRUE" } else { "FALSE" };
+        let mut text = String::from("# Netscape HTTP Cookie File\n");
+        for (k, v) in cookie.split(';').filter_map(|c| c.trim().split_once('=')) {
+            if [k, v].iter().any(|s| s.contains(['\t', '\n', '\r'])) {
+                continue;
+            }
+            text += &format!("{}\tFALSE\t/\t{secure}\t0\t{k}\t{v}\n", u.host_str()?);
+        }
+        let path = std::env::temp_dir().join(format!("xdm-{}.txt", uuid::Uuid::new_v4()));
+        crate::util::write_atomic(&path, text.as_bytes()).ok()?;
+        Some(CookieFile(path))
+    }
+}
+
+impl Drop for CookieFile {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.0).ok();
+    }
+}
+
 /// Run a yt-dlp download into the directory of `out_path`, returning the run
 /// outcome and the **actual** file yt-dlp produced (its extension/name may
 /// differ from `out_path` — e.g. audio remuxed to mp3).
 ///
 /// * `quality` — one of `best`, `2160`, `1440`, `1080`, `720`, `480`, `360`,
 ///   `mp3`, `m4a`.
-/// * `concurrency` — parallel fragment connections (IDM-style acceleration).
 pub async fn run<F>(
     url: &str,
     out_path: &Path,
     quality: &str,
-    concurrency: usize,
-    control: Arc<AtomicU8>,
+    opts: &Options,
+    control: Arc<Control>,
     mut on_progress: F,
 ) -> (RunOutcome, Option<PathBuf>)
 where
@@ -195,15 +270,16 @@ where
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
+    // `%` starts a field in yt-dlp's output template.
     let stem = out_path
         .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
+        .map(|s| s.to_string_lossy().replace('%', "%%"))
         .unwrap_or_else(|| "download".into());
     tokio::fs::create_dir_all(&dir).await.ok();
 
     let ffmpeg = tools::ffmpeg_dir();
 
-    let mut cmd = Command::new(&program);
+    let mut cmd = tools::command(&program);
     cmd.args(format_args(quality));
     cmd.arg("-P")
         .arg(&dir)
@@ -213,18 +289,49 @@ where
         .arg("--no-mtime")
         .arg("--continue")
         .arg("--concurrent-fragments")
-        .arg(concurrency.max(1).to_string())
+        .arg(opts.concurrency.max(1).to_string())
+        .arg("--retries")
+        .arg(opts.retries.max(1).to_string())
+        .arg("--fragment-retries")
+        .arg(opts.retries.max(1).to_string())
+        .arg("--socket-timeout")
+        .arg("30")
         .arg("--newline")
         .arg("--no-color")
         .arg("--progress-template")
         .arg(format!(
             "download:{SENTINEL}%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s"
-        ))
-        .arg(url);
+        ));
+
+    if opts.limit > 0 {
+        cmd.arg("--limit-rate").arg(opts.limit.to_string());
+    }
+    if let Some(r) = &opts.referrer {
+        cmd.arg("--referer").arg(r);
+    }
+    if let Some(ua) = &opts.user_agent {
+        cmd.arg("--user-agent").arg(ua);
+    }
+    if !opts.proxy.trim().is_empty() {
+        cmd.arg("--proxy").arg(opts.proxy.trim());
+    }
+    if opts.overwrite {
+        cmd.arg("--force-overwrites");
+    }
+    let cookies = opts
+        .cookie
+        .as_deref()
+        .filter(|c| !c.is_empty())
+        .and_then(|c| CookieFile::new(url, c));
+    if let Some(c) = &cookies {
+        cmd.arg("--cookies").arg(&c.0);
+    }
 
     if let Some(ref ff) = ffmpeg {
         cmd.arg("--ffmpeg-location").arg(ff);
     }
+    // Last, after `--`, so a hostile "URL" can't be read as an option.
+    cmd.arg("--").arg(url);
 
     tracing::info!(
         "yt-dlp start: quality={quality} dir={dir:?} stem={stem} ffmpeg={ffmpeg:?} program={program:?}"
@@ -234,8 +341,7 @@ where
     }
 
     cmd.stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .stdin(Stdio::null());
+        .stderr(Stdio::piped());
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -259,30 +365,18 @@ where
     });
 
     let mut final_path: Option<PathBuf> = None;
-    let mut stopped: Option<u8> = None;
+    let mut stopped: Option<Signal> = None;
     loop {
-        match control.load(Ordering::Relaxed) {
-            CTRL_PAUSE => {
+        let next = tokio::select! {
+            sig = control.stopped() => {
                 let _ = child.start_kill();
-                stopped = Some(CTRL_PAUSE);
+                stopped = Some(sig);
                 break;
             }
-            CTRL_CANCEL => {
-                let _ = child.start_kill();
-                stopped = Some(CTRL_CANCEL);
-                break;
-            }
-            _ => {}
-        }
-
-        let next = tokio::time::timeout(
-            std::time::Duration::from_millis(400),
-            out_lines.next_line(),
-        )
-        .await;
-
+            line = out_lines.next_line() => line,
+        };
         match next {
-            Ok(Ok(Some(line))) => {
+            Ok(Some(line)) => {
                 if let Some(rest) = line.strip_prefix(SENTINEL) {
                     let parts: Vec<&str> = rest.split('|').collect();
                     if parts.len() >= 4 {
@@ -306,16 +400,14 @@ where
                     }
                 }
             }
-            Ok(Ok(None)) => break,
-            Ok(Err(_)) => break,
-            Err(_) => continue,
+            Ok(None) | Err(_) => break,
         }
     }
 
     if let Some(sig) = stopped {
         let _ = child.wait().await;
         return (
-            if sig == CTRL_CANCEL { RunOutcome::Cancelled } else { RunOutcome::Paused },
+            sig.into(),
             final_path,
         );
     }

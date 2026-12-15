@@ -48,6 +48,44 @@ export interface DownloadItem {
   peers?: number;
   uploaded?: number;
   upload_speed?: number;
+  expected_hash?: string | null;
+  hash_ok?: boolean | null;
+  mirrors?: string[];
+  priority?: number;
+  forced?: boolean;
+  auto_paused?: boolean;
+  connections?: number;
+  note?: string | null;
+}
+
+/** A link found and checked by the link grabber. */
+export interface GrabbedLink {
+  url: string;
+  filename: string;
+  size: number;
+  kind: DownloadKind;
+  source: DownloadSource;
+  error?: string | null;
+  hash?: string | null;
+  mirrors?: string[];
+  referrer?: string | null;
+}
+
+export interface FolderRule {
+  host: string;
+  pattern: string;
+  folder: string;
+}
+
+export interface ScheduleEntry {
+  enabled: boolean;
+  /** Bit 0 = Monday … bit 6 = Sunday. */
+  days: number;
+  /** Minutes after midnight. */
+  start: number;
+  end: number;
+  action: "download" | "limit";
+  limit: number;
 }
 
 export interface MediaItem {
@@ -93,6 +131,29 @@ export interface Settings {
   torrent_cache_mb: number;
   run_in_background: boolean;
   notify_on_download_start: boolean;
+  notify_on_download_finish: boolean;
+  max_per_host: number;
+  max_retries: number;
+  retry_delay_secs: number;
+  stall_timeout_secs: number;
+  min_free_space_mb: number;
+  proxy: string;
+  if_exists: "rename" | "overwrite" | "skip";
+  verify_hash: boolean;
+  keep_server_date: boolean;
+  remove_completed: boolean;
+  category_folders: boolean;
+  folder_rules: FolderRule[];
+  auto_extract: boolean;
+  delete_archive_after_extract: boolean;
+  archive_passwords: string[];
+  resume_on_startup: boolean;
+  schedule_enabled: boolean;
+  schedule: ScheduleEntry[];
+  watch_folder: string;
+  clipboard_monitor: boolean;
+  on_finish: "nothing" | "sleep" | "quit";
+  prevent_sleep: boolean;
 }
 
 export type FilterKey =

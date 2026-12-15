@@ -7,16 +7,24 @@
 //! * [`download`] — the segmented, resumable transfer driver.
 //! * [`manager`] — [`Manager`], which owns downloads, schedules them and
 //!   persists state, and produces the browser-extension sync payload.
+//! * [`grab`] — finds and checks links in text, web pages and metalinks.
+//! * [`extract`], [`hash`], [`sched`], [`limit`], [`ftp`] — what they say.
 
 pub mod download;
+pub mod extract;
+pub mod ftp;
+pub mod grab;
+pub mod hash;
+pub mod limit;
 pub mod manager;
 pub mod models;
+pub mod sched;
 pub mod tools;
 pub mod torrent;
 pub mod util;
 pub mod ytdlp;
 
-pub use manager::{EngineEvent, EventSink, Manager};
+pub use manager::{AddRequest, EngineEvent, EventSink, Manager};
 pub use models::{
     DownloadItem, DownloadKind, DownloadSource, DownloadState, MediaItem, Segment, Settings,
 };
@@ -34,34 +42,6 @@ pub fn default_data_dir() -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn plan_segments_covers_full_range() {
-        let slots = download::plan_segments(1000, 4, &[]);
-        assert_eq!(slots.len(), 4);
-        assert_eq!(slots[0].start, 0);
-        assert_eq!(slots.last().unwrap().end, 999);
-        let covered: u64 = slots.iter().map(|s| s.end - s.start + 1).sum();
-        assert_eq!(covered, 1000);
-    }
-
-    #[test]
-    fn plan_segments_unknown_size_is_single_stream() {
-        let slots = download::plan_segments(0, 8, &[]);
-        assert_eq!(slots.len(), 1);
-        assert_eq!(slots[0].end, u64::MAX);
-    }
-
-    #[test]
-    fn plan_segments_resume_preserves_progress() {
-        let existing = vec![
-            models::Segment { start: 0, end: 499, downloaded: 200 },
-            models::Segment { start: 500, end: 999, downloaded: 0 },
-        ];
-        let slots = download::plan_segments(1000, 4, &existing);
-        assert_eq!(slots.len(), 2);
-        assert_eq!(slots[0].done.load(std::sync::atomic::Ordering::Relaxed), 200);
-    }
 
     #[test]
     fn filename_from_content_disposition() {

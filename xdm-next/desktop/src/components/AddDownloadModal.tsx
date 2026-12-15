@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   Link2,
   FolderOpen,
@@ -10,13 +10,17 @@ import {
   Square,
   ArrowLeft,
   TriangleAlert,
+  ListChecks,
 } from "lucide-react";
 import { useStore } from "../store";
 import { api } from "../lib/api";
-import type { TorrentInfo } from "../types";
+import type { GrabbedLink, TorrentInfo } from "../types";
 import { formatBytes } from "../lib/format";
 
-type Stage = "input" | "loading" | "files";
+type Stage = "input" | "loading" | "files" | "checking" | "links";
+
+/** Matches the engine's idea of a link well enough to count them. */
+const LINKS = /(?:https?:\/\/|ftp:\/\/|magnet:\?)[^\s"'<>`]+/gi;
 
 function Shell({
   onClose,
@@ -77,10 +81,10 @@ function Header({
 }
 
 export function AddDownloadModal({
-  open,
+  initial,
   onClose,
 }: {
-  open: boolean;
+  initial: string;
   onClose: () => void;
 }) {
   const addUrl = useStore((s) => s.addUrl);
@@ -88,38 +92,48 @@ export function AddDownloadModal({
   const settings = useStore((s) => s.settings);
   const saveSettings = useStore((s) => s.saveSettings);
 
-  const [url, setUrl] = useState("");
+  const [url, setUrl] = useState(initial);
   const [filename, setFilename] = useState("");
   const [stage, setStage] = useState<Stage>("input");
   const [info, setInfo] = useState<TorrentInfo | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (open) {
-      setUrl("");
-      setFilename("");
-      setStage("input");
-      setInfo(null);
-      setSelected(new Set());
-      setError(null);
-    }
-  }, [open]);
-
-  if (!open) return null;
+  const [hash, setHash] = useState("");
+  const [links, setLinks] = useState<GrabbedLink[]>([]);
+  const [folder, setFolder] = useState("");
 
   const trimmed = url.trim();
+  const found = trimmed.match(LINKS) ?? [];
   const isTorrent =
-    /^magnet:/i.test(trimmed) || /\.torrent(\?|$)/i.test(trimmed);
-  const looksValid = isTorrent || /^(https?|ftp):\/\/\S+/i.test(trimmed);
+    found.length <= 1 &&
+    !/\s(?=\S*:)/.test(trimmed) &&
+    (/^magnet:/i.test(trimmed) || /\.torrent(\?|$)/i.test(trimmed));
+  const looksValid = isTorrent || found.length > 0;
+  // Lists, number ranges and metalinks need expanding first.
+  const isList =
+    !isTorrent &&
+    (found.length > 1 ||
+      /\[\d+-\d+\]/.test(trimmed) ||
+      /\.(metalink|meta4)(\?|$)/i.test(trimmed));
 
   const changeFolder = async () => {
     const dir = await api.pickFolder(settings?.download_dir);
     if (dir && settings) await saveSettings({ ...settings, download_dir: dir });
   };
-  const pickTorrent = async () => {
-    const path = await api.pickTorrentFile();
-    if (path) setUrl(path);
+  const pickFile = async () => {
+    const path = await api.pickLinkFile();
+    if (!path) return;
+    if (/\.torrent$/i.test(path)) {
+      setUrl(path);
+      return;
+    }
+    try {
+      await api.importFile(path);
+      onClose();
+    } catch (e: any) {
+      setError(String(e?.message || e));
+    }
   };
 
   // ---- actions -----------------------------------------------------------
@@ -141,13 +155,40 @@ export function AddDownloadModal({
     }
   };
 
-  const start = () => {
+  const checkLinks = async () => {
+    setError(null);
+    setStage("checking");
+    try {
+      const got = await api.grabLinks(trimmed);
+      setLinks(got);
+      setSelected(new Set(got.flatMap((l, i) => (l.error ? [] : [i]))));
+      setStage("links");
+    } catch (e: any) {
+      setError(String(e?.message || e));
+      setStage("input");
+    }
+  };
+
+  const start = async () => {
     if (!looksValid) return;
     if (isTorrent) beginTorrent();
+    else if (isList) checkLinks();
     else {
-      addUrl(trimmed, filename.trim() || undefined);
-      onClose();
+      try {
+        await addUrl(found[0]!, filename.trim() || undefined, hash.trim() || undefined);
+        onClose();
+      } catch (e: any) {
+        setError(String(e?.message || e));
+      }
     }
+  };
+
+  const downloadLinks = async () => {
+    await api.addLinks(
+      links.filter((_, i) => selected.has(i)),
+      folder.trim() || undefined
+    );
+    onClose();
   };
 
   const downloadSelected = async () => {
@@ -307,6 +348,98 @@ export function AddDownloadModal({
     );
   }
 
+  // Stage: looking up pasted links.
+  if (stage === "checking") {
+    return (
+      <Shell onClose={onClose}>
+        <Header title="New Download" icon={<ListChecks size={16} className="text-brand-400" />} onClose={onClose} />
+        <div className="flex flex-col items-center gap-3 px-6 py-12 text-center">
+          <Loader2 size={28} className="animate-spin text-brand-400" />
+          <p className="text-sm font-medium text-ink-200">Checking links…</p>
+          <p className="max-w-sm text-xs text-ink-500">
+            Looking up names and sizes, and the files linked from web pages.
+          </p>
+        </div>
+      </Shell>
+    );
+  }
+
+  // Stage: choose which of the found links to download.
+  if (stage === "links") {
+    const size = links
+      .filter((_, i) => selected.has(i))
+      .reduce((s, l) => s + l.size, 0);
+    const online = links.flatMap((l, i) => (l.error ? [] : [i]));
+    return (
+      <Shell onClose={onClose}>
+        <Header
+          title="Select links"
+          icon={<ListChecks size={16} className="text-brand-400" />}
+          onBack={() => setStage("input")}
+          onClose={onClose}
+        />
+        <div className="flex items-center gap-3 border-b border-ink-800 px-5 py-3 text-xs text-ink-500">
+          <span>
+            {links.length} found · {online.length} available
+          </span>
+          <button onClick={() => setSelected(new Set(online))} className="text-brand-400 hover:text-brand-300">
+            All
+          </button>
+          <button onClick={() => setSelected(new Set())} className="text-brand-400 hover:text-brand-300">
+            None
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto p-2">
+          {links.length === 0 && (
+            <p className="px-3 py-8 text-center text-sm text-ink-400">No links found.</p>
+          )}
+          {links.map((l, i) => (
+            <button
+              key={l.url}
+              disabled={!!l.error}
+              onClick={() => toggle(i)}
+              className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition enabled:hover:bg-ink-800 disabled:cursor-not-allowed"
+            >
+              {l.error ? (
+                <TriangleAlert size={17} className="shrink-0 text-rose-400" />
+              ) : selected.has(i) ? (
+                <CheckSquare size={17} className="shrink-0 text-brand-400" />
+              ) : (
+                <Square size={17} className="shrink-0 text-ink-500" />
+              )}
+              <span className="min-w-0 flex-1" title={l.url}>
+                <span className={`block truncate text-sm ${l.error ? "text-ink-500" : "text-ink-100"}`}>
+                  {l.filename}
+                </span>
+                {l.error && <span className="block truncate text-xs text-rose-400">{l.error}</span>}
+              </span>
+              <span className="shrink-0 font-mono text-xs tabular-nums text-ink-500">
+                {l.error ? "" : l.source === "ytdlp" ? "Video" : l.size ? formatBytes(l.size) : "?"}
+              </span>
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-3 border-t border-ink-800 bg-ink-900/50 px-5 py-4">
+          <input
+            value={folder}
+            onChange={(e) => setFolder(e.target.value)}
+            placeholder="Subfolder (optional)"
+            className="min-w-0 flex-1 rounded-lg border border-ink-700 bg-ink-900 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-500 outline-none focus:border-brand-500/60"
+          />
+          <button
+            onClick={downloadLinks}
+            disabled={selected.size === 0}
+            className="flex shrink-0 items-center gap-2 rounded-lg bg-gradient-to-b from-brand-500 to-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-glow transition hover:from-brand-400 hover:to-brand-500 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
+          >
+            <Download size={15} />
+            Download {selected.size}
+            {size > 0 && ` (${formatBytes(size)})`}
+          </button>
+        </div>
+      </Shell>
+    );
+  }
+
   // Stage: URL / magnet input.
   return (
     <Shell onClose={onClose}>
@@ -315,14 +448,14 @@ export function AddDownloadModal({
         <div>
           <div className="mb-1.5 flex items-center justify-between">
             <label className="block text-xs font-medium text-ink-300">
-              URL or magnet link
+              Links
             </label>
             <button
-              onClick={pickTorrent}
+              onClick={pickFile}
               className="flex items-center gap-1 text-xs font-medium text-brand-400 transition hover:text-brand-300"
             >
-              <Magnet size={12} />
-              Add .torrent file
+              <FolderOpen size={12} />
+              Open torrent, metalink or list…
             </button>
           </div>
           <div className="relative">
@@ -338,11 +471,23 @@ export function AddDownloadModal({
               onKeyDown={(e) => {
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) start();
               }}
-              placeholder="https://example.com/file.zip  ·  magnet:?xt=…"
-              rows={2}
+              placeholder={"https://example.com/file.zip\nhttps://example.com/part[01-20].rar\nmagnet:?xt=…"}
+              rows={4}
               className="w-full resize-none rounded-lg border border-ink-700 bg-ink-900 py-2.5 pl-9 pr-3 text-sm text-ink-100 placeholder:text-ink-500 outline-none transition focus:border-brand-500/60 focus:ring-2 focus:ring-brand-500/20"
             />
           </div>
+          {isList && (
+            <p className="mt-1.5 flex items-center gap-1.5 text-xs text-brand-400">
+              <ListChecks size={12} />
+              You’ll be able to choose from the links found.
+            </p>
+          )}
+          {error && stage === "input" && (
+            <p className="mt-1.5 flex items-center gap-1.5 text-xs text-rose-400">
+              <TriangleAlert size={12} />
+              {error}
+            </p>
+          )}
           {isTorrent && (
             <p className="mt-1.5 flex items-center gap-1.5 text-xs text-brand-400">
               <Magnet size={12} />
@@ -351,7 +496,22 @@ export function AddDownloadModal({
           )}
         </div>
 
-        {!isTorrent && (
+        {!isTorrent && !isList && (
+          <div>
+            <label className="mb-1.5 block text-xs font-medium text-ink-300">
+              Checksum <span className="text-ink-500">(optional)</span>
+            </label>
+            <input
+              value={hash}
+              onChange={(e) => setHash(e.target.value)}
+              placeholder="MD5, SHA-1, SHA-256, SHA-512 or CRC32"
+              spellCheck={false}
+              className="w-full rounded-lg border border-ink-700 bg-ink-900 px-3 py-2.5 font-mono text-sm text-ink-100 placeholder:font-sans placeholder:text-ink-500 outline-none transition focus:border-brand-500/60 focus:ring-2 focus:ring-brand-500/20"
+            />
+          </div>
+        )}
+
+        {!isTorrent && !isList && (
           <div>
             <label className="mb-1.5 block text-xs font-medium text-ink-300">
               Save as <span className="text-ink-500">(optional)</span>
@@ -389,13 +549,29 @@ export function AddDownloadModal({
         >
           Cancel
         </button>
+        {!isTorrent && !isList && (
+          <button
+            onClick={checkLinks}
+            disabled={!looksValid}
+            title="Look up the name and size, or find the files on a web page"
+            className="rounded-lg px-4 py-2 text-sm font-medium text-ink-300 transition hover:bg-ink-800 hover:text-ink-100 disabled:opacity-40"
+          >
+            Check link
+          </button>
+        )}
         <button
           onClick={start}
           disabled={!looksValid}
           className="flex items-center gap-2 rounded-lg bg-gradient-to-b from-brand-500 to-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-glow transition hover:from-brand-400 hover:to-brand-500 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
         >
-          {isTorrent ? <Magnet size={15} /> : <Download size={15} />}
-          {isTorrent ? "Choose files" : "Download"}
+          {isTorrent ? (
+            <Magnet size={15} />
+          ) : isList ? (
+            <ListChecks size={15} />
+          ) : (
+            <Download size={15} />
+          )}
+          {isTorrent ? "Choose files" : isList ? "Check links" : "Download"}
         </button>
       </div>
     </Shell>
