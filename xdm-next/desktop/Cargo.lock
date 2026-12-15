@@ -6565,7 +6565,7 @@ dependencies = [
 
 [[package]]
 name = "xdm-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -6583,7 +6583,7 @@ dependencies = [
 
 [[package]]
 name = "xdm-bridge"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "serde",
@@ -6596,7 +6596,7 @@ dependencies = [
 
 [[package]]
 name = "xdm-engine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
