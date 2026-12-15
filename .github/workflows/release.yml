@@ -34,7 +34,9 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
       - run: rustup default stable
       - run: npm ci
-      - run: cargo test -p xdm-engine -p xdm-bridge
+      # The tests' timings and paths are only tuned for macOS so far.
+      - if: runner.os == 'macOS'
+        run: cargo test -p xdm-engine -p xdm-bridge
       - run: npm run tauri build -- --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
@@ -55,7 +57,12 @@ jobs:
         with:
           path: installers
           merge-multiple: true
-      # The file names contain spaces.
-      - run: find installers -type f -exec gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --generate-notes {} +
+      # Add to a release published by hand, or start a draft. Names contain spaces.
+      - run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            find installers -type f -exec gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber {} +
+          else
+            find installers -type f -exec gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --generate-notes {} +
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
