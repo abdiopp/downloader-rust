@@ -55,5 +55,22 @@ async fn extensions_get_in_and_websites_do_not() {
     call(port, "POST", "/media", ext, media).await;
     let m = &mgr.media_list()[0];
     assert_eq!((m.source, m.file.as_str()), (DownloadSource::Ytdlp, "My Talk.mp4"));
+
+    // Videos found in a tab keep the browser's sign-in, and its latest one.
+    for sid in ["old", "new"] {
+        let tab = format!(
+            r#"{{"tabUrl":"https://www.youtube.com/watch?v=abcdefghijk","tabTitle":"Talk","cookie":"sid={sid}"}}"#
+        );
+        call(port, "POST", "/tab-update", ext, &tab).await;
+    }
+    let found = mgr.media_list().into_iter().find(|m| m.url.contains("abcdefghijk")).unwrap();
+    assert_eq!(found.cookie.as_deref(), Some("sid=new"));
+
+    // A quality picked on the page's video button becomes a download.
+    let grab = r#"{"url":"https://www.youtube.com/watch?v=abcdefghijk","title":"Talk","quality":"720","cookie":"sid=new"}"#;
+    assert!(call(port, "POST", "/video-grab", ext, grab).await.contains("\"id\""));
+    let item = mgr.list().into_iter().find(|i| i.url.contains("abcdefghijk")).unwrap();
+    assert_eq!(item.source, DownloadSource::Ytdlp);
+    assert_eq!((item.quality.as_deref(), item.cookie.as_deref()), (Some("720"), Some("sid=new")));
     std::fs::remove_dir_all(dir).ok();
 }

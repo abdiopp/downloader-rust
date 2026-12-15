@@ -200,7 +200,18 @@
   );
   addEventListener('scroll', () => ui && place(), { passive: true, capture: true });
   addEventListener('resize', () => ui && place(), { passive: true });
-  document.addEventListener('mousedown', () => menuOpen && (closeMenu(), hideSoon()), true);
+  document.addEventListener(
+    'mousedown',
+    (e) => {
+      // Presses on our own menu arrive here first, with the shadow host as
+      // target. Closing now would remove the item before its click happens.
+      if (menuOpen && e.target !== ui.host) {
+        closeMenu();
+        hideSoon();
+      }
+    },
+    true,
+  );
   document.addEventListener('keydown', (e) => e.key === 'Escape' && menuOpen && (closeMenu(), hideSoon()), true);
 
   // The popup's switch.

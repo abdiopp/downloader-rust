@@ -105,7 +105,7 @@ The engine's behaviour is tested against a deliberately broken server: `cargo te
 
 **Helpers.** The installer carries yt-dlp, ffmpeg and Deno (which yt-dlp needs for YouTube) as their projects' own archives. On first launch the app checks and unpacks them into `helpers/` in its data folder; no system install is needed or preferred. yt-dlp is checked for updates daily, and at once when a video fails in a way that suggests it is out of date. New versions are verified against the release's SHA-256 list and tried out before they are used.
 
-**Signing in.** Sites sometimes show a video only to signed-in visitors, and YouTube may ask to "confirm you're not a bot". Choose your browser under **Settings → Videos**, or start from the extension, which passes that site's cookies to the app.
+**Signing in.** Sites sometimes show a video only to signed-in visitors, and YouTube may ask to "confirm you're not a bot". Choose your browser under **Settings → Videos**, or start from the extension, which passes that site's cookies to the app. If the browser's cookies can't be read (macOS keeps them from other apps unless you allow XDM Next under **Privacy & Security → Full Disk Access**), the app tries without them.
 
 ## Installers
 

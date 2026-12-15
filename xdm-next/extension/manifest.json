@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "XDM Next",
   "short_name": "XDM Next",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Sends downloads, videos and music from your browser to the XDM Next desktop app.",
   "minimum_chrome_version": "102",
   "background": {

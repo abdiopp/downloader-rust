@@ -451,6 +451,9 @@ async fn streams_go_to_ytdlp_with_private_cookies() {
     // Stands in for yt-dlp: logs its arguments and cookies, writes a file.
     let script = r#"#!/bin/bash
 log="$(dirname "$0")/log"; printf '%s\n' "$@" > "$log"
+case " $* " in *" --cookies-from-browser "*)
+  touch "$(dirname "$0")/browser"; echo 'ERROR: could not find chrome cookies database in "/x"' >&2; exit 1;;
+esac
 while [ $# -gt 0 ]; do case "$1" in
   -P) dir="$2";; -o) out="$2";; --cookies) cat "$2" >> "$log"; stat -f %Lp "$2" 2>/dev/null >> "$log" || stat -c %a "$2" >> "$log";;
 esac; shift; done
@@ -480,6 +483,18 @@ echo video > "$dir/$name"
     assert!(log.contains("cdn.example\tFALSE\t/\tTRUE\t0\tsid\ttopsecret") && log.contains("600"));
     assert!(args.contains("--limit-rate\n12345") && args.contains("--referer\nhttps://site.example/page"));
     assert!(args.trim_end().ends_with("--\nhttps://cdn.example/live/master.m3u8?t=1"));
+
+    // A browser whose cookies can't be read doesn't stop a public video.
+    let mut s = r.mgr.settings();
+    s.cookies_browser = "chrome".into();
+    r.mgr.set_settings(s).unwrap();
+    let id = r.mgr.add_request(AddRequest {
+        filename: Some("public.m3u8".into()),
+        ..req("https://cdn.example/live/public.m3u8".into())
+    });
+    r.finish(&id, 10).await;
+    assert!(bin.join("browser").exists(), "the browser is tried first");
+    assert_eq!(r.item(&id).filename, "public.mp4");
 }
 
 /// Pause, drop and cap connections at random; the bytes must always match.
